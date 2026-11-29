@@ -44,3 +44,13 @@ def test_lines_go_to_stdout(capsys):
         root.setLevel(level)
     out, err = capsys.readouterr()
     assert json.loads(out)["message"] == "ready" and err == ""
+
+
+def test_the_release_is_stamped_when_dd_version_is_set(monkeypatch):
+    monkeypatch.setenv("DD_VERSION", "sha-1a2b3c4")
+    assert record(msg="x")["dd.version"] == "sha-1a2b3c4"
+
+
+def test_no_release_key_when_dd_version_is_empty(monkeypatch):
+    monkeypatch.setenv("DD_VERSION", " ")
+    assert "dd.version" not in record(msg="x")

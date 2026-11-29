@@ -218,23 +218,23 @@ jobs:
       # can lag a fresh digest, so each deploy retries image pull failures.
       # The collector first: common and the gateway export through it.
       - name: Deploy otel-collector
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-otel-collector --region "$REGION" --image "$COLLECTOR" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-otel-collector --region "$REGION" --image "$COLLECTOR" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       # common next: it runs the database migrations on start.
       - name: Deploy api-common
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-common --region "$REGION" --image "$COMMON" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-common --region "$REGION" --image "$COMMON" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       - name: Deploy api-query
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-query --region "$REGION" --image "$QUERY" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-query --region "$REGION" --image "$QUERY" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       # One image, two services: OTLP/HTTP + events, and OTLP/gRPC (§6.3).
       - name: Deploy api-observability
         run: |
-          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability --region "$REGION" --image "$OBSERVABILITY" --quiet
-          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability-grpc --region "$REGION" --image "$OBSERVABILITY" --quiet
+          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability --region "$REGION" --image "$OBSERVABILITY" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
+          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability-grpc --region "$REGION" --image "$OBSERVABILITY" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       - name: Deploy api-analytics
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-analytics --region "$REGION" --image "$ANALYTICS" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-analytics --region "$REGION" --image "$ANALYTICS" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       # Don't report success without checking the terminal state: every
       # service's latest revision must be the one serving and Ready.
@@ -282,7 +282,7 @@ jobs:
         uses: google-github-actions/setup-gcloud@v3
 
       - name: Deploy upstat-probe-${{ matrix.region }}
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update "upstat-probe-${{ matrix.region }}" --region "${{ matrix.region }}" --image "$PROBE" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update "upstat-probe-${{ matrix.region }}" --region "${{ matrix.region }}" --image "$PROBE" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       - name: Verify the revision is ready
         run: |
