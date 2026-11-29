@@ -26,6 +26,7 @@ import (
 	"github.com/cuesoftinc/upstat/api/common/pkg/logging"
 	"github.com/cuesoftinc/upstat/api/common/pkg/session"
 	"github.com/cuesoftinc/upstat/api/common/pkg/snapshot"
+	"github.com/cuesoftinc/upstat/api/common/pkg/startup"
 	"github.com/cuesoftinc/upstat/api/common/pkg/store"
 	"github.com/cuesoftinc/upstat/api/query/internal/chdb"
 	"github.com/cuesoftinc/upstat/api/query/internal/handler"
@@ -98,16 +99,21 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	blobs, err := store.Open(ctx, store.Config{
-		Driver: env("STORAGE_DRIVER", "gcs"), Bucket: os.Getenv("STORAGE_BUCKET"), Prefix: env("STORAGE_PREFIX", "upstat/local"),
-		Endpoint: os.Getenv("STORAGE_ENDPOINT"), AccessKey: os.Getenv("STORAGE_ACCESS_KEY"), SecretKey: os.Getenv("STORAGE_SECRET_KEY"),
-		UseSSL: strings.EqualFold(os.Getenv("STORAGE_USE_SSL"), "true"),
-	})
-	if err != nil {
+	wait := startup.Default()
+	var blobs store.Store
+	openStore := func(ctx context.Context) (err error) {
+		blobs, err = store.Open(ctx, store.Config{
+			Driver: env("STORAGE_DRIVER", "gcs"), Bucket: os.Getenv("STORAGE_BUCKET"), Prefix: env("STORAGE_PREFIX", "upstat/local"),
+			Endpoint: os.Getenv("STORAGE_ENDPOINT"), AccessKey: os.Getenv("STORAGE_ACCESS_KEY"), SecretKey: os.Getenv("STORAGE_SECRET_KEY"),
+			UseSSL: strings.EqualFold(os.Getenv("STORAGE_USE_SSL"), "true"),
+		})
+		return err
+	}
+	if err := wait.Wait(ctx, startup.Dep{Name: "storage", Ping: openStore, Required: true}); err != nil {
 		return err
 	}
 	access := snapshot.NewAccess(blobs)
-	if err := access.Load(ctx); err != nil {
+	if err := wait.Wait(ctx, startup.Dep{Name: "snapshots", Ping: access.Load, Required: true}); err != nil {
 		return err
 	}
 	contract, err := bus.LoadContract()
@@ -132,6 +138,10 @@ func run() error {
 	}
 
 	ch := chdb.New(os.Getenv("CLICKHOUSE_URL"), os.Getenv("CLICKHOUSE_QUERY_USER"), os.Getenv("CLICKHOUSE_QUERY_PASSWORD"))
+	// ClickHouse can be waking and the consumer retries its own connect; waiting keeps the first request from landing before they answer.
+	if err := wait.Wait(ctx, startup.Dep{Name: "clickhouse", Ping: ch.Ping}, startup.Dep{Name: "kafka", Ping: consumer.Ping}); err != nil {
+		return err
+	}
 	svc := &telemetry.Service{CH: ch, Monitors: access.Monitors, Now: time.Now}
 	api := handler.New(svc, access, handler.Internal{Audience: os.Getenv("INTERNAL_AUDIENCE"),
 		Invokers: csv(os.Getenv("INTERNAL_INVOKERS")), Token: os.Getenv("INTERNAL_TOKEN")})
