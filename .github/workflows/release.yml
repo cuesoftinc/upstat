@@ -249,6 +249,13 @@ jobs:
           url=$(gcloud run services describe upstat-api-common --region "$REGION" --format 'value(status.url)')
           curl -fsS "$url/ready" && echo
 
+      - name: Write the release version to Datadog
+        env:
+          DATADOG_RELEASE_LOOKUP_API_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_API_KEY }}
+          DATADOG_RELEASE_LOOKUP_APP_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_APP_KEY }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: .github/scripts/datadog-release-version.sh created "sha-${GITHUB_SHA::7}" "$GCP_PROJECT_ID" upstat-otel-collector upstat-api-common upstat-api-query upstat-api-observability upstat-api-observability-grpc upstat-api-analytics
+
   # The probe is a Cloud Run service per region (S-5, S-12); the IaC stack
   # creates both services, their account (no roles), private ingress and
   # common's invoker grant. A missing service fails the update, never created.
@@ -291,3 +298,10 @@ jobs:
           created=$(gcloud run services describe "$svc" --region "${{ matrix.region }}" --format 'value(status.latestCreatedRevisionName)')
           echo "$svc: created=$created ready=$ready"
           [ -n "$ready" ] && [ "$ready" = "$created" ] || { echo "::error::$svc did not become ready"; exit 1; }
+
+      - name: Write the release version to Datadog
+        env:
+          DATADOG_RELEASE_LOOKUP_API_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_API_KEY }}
+          DATADOG_RELEASE_LOOKUP_APP_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_APP_KEY }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: .github/scripts/datadog-release-version.sh created "sha-${GITHUB_SHA::7}" "$GCP_PROJECT_ID" "upstat-probe-${{ matrix.region }}"
