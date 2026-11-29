@@ -291,6 +291,16 @@ jobs:
       - name: Validate
         run: terraform validate
 
+  release-version:
+    name: release · DD_VERSION on every deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check
+        run: make check-dd-version
+
   helm:
     name: deploy/helm · lint + template
     runs-on: ubuntu-latest

@@ -5,7 +5,7 @@
 DEPS ?= postgres clickhouse kafka kafka-init redis seaweedfs otel-collector probe
 .PHONY: help up down build rebuild logs ps restart clean mobile-goldens tf-init tf-plan tf-apply tf-destroy \
         deps-up run-common run-query run-observability run-analytics run-web run-web-mock \
-        verify verify-common verify-query verify-observability verify-analytics verify-probe verify-web test-web-e2e
+        check-dd-version verify verify-common verify-query verify-observability verify-analytics verify-probe verify-web test-web-e2e
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN{FS=":.*## "};{printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -33,6 +33,9 @@ restart: ## Restart all services
 
 clean: ## Stop the stack and remove volumes + orphans
 	docker compose down -v --remove-orphans
+
+check-dd-version: ## Fail when a workflow's gcloud run deploy does not set DD_VERSION
+	./scripts/check-dd-version.sh
 
 mobile-goldens: ## Regenerate mobile CI goldens on Linux when mobile is implemented
 	@test -x mobile/flutter/tool/update_goldens.sh || (echo "mobile-goldens is unavailable until mobile/flutter/tool/update_goldens.sh exists" >&2; exit 2)
