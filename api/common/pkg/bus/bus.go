@@ -263,6 +263,12 @@ func NewConsumer(cfg Config, group, topic string, handlers map[string]Handler, f
 
 func (c *Consumer) Running() bool { return c.running }
 
+// Ping reports whether a broker answers a metadata request.
+func (c *Consumer) Ping(ctx context.Context) error {
+	_, err := c.client.Metadata(ctx, &kgo.MetadataRequest{Topics: []string{c.topic}})
+	return err
+}
+
 // OnFailure sets the recorder for every message the consumer gives up on.
 func (c *Consumer) OnFailure(r Recorder) { c.record = r }
 

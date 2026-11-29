@@ -12,9 +12,11 @@ after it has evaluated and delivered, and inside what is left of its budget.
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redis.exceptions import RedisError
 
 import bus
 import settle
@@ -33,6 +35,7 @@ from notifier import Notifier
 from notifier.channels import Sender
 from queryclient import QueryClient
 from service.insight_generator import InsightGenerator
+from startup import START_SECONDS, wait_for
 from storage import from_settings
 
 log = logging.getLogger("analytics")
@@ -46,8 +49,11 @@ async def lifespan(app: FastAPI):
     contract = Contract(settings.contract_dir)
     store = from_settings(settings)
     working = state_store.from_settings(settings)
+    deadline = time.monotonic() + START_SECONDS
     config = ConfigCache(store, settings.storage_prefix)
-    await config.load()
+    await wait_for("config snapshots", config.load, deadline)
+    if hasattr(working, "ping"):
+        await wait_for("valkey", working.ping, deadline, retry_on=(RedisError, OSError, TimeoutError), required=False)
     producer = Producer(settings, contract, store)
     waker = Waker(settings.wake_common_url)
 
@@ -92,8 +98,8 @@ async def lifespan(app: FastAPI):
             except Exception:
                 log.exception("evaluate step failed", extra={"step": name})
 
-    await producer.start()
-    await consumer.start()
+    await wait_for("producer", producer.start, deadline)
+    await wait_for("consumer", consumer.start, deadline)
     app.state.consumer = consumer
     app.include_router(jobs_router({"evaluate": evaluate, "insights": insights.sweep}, settings.scheduler_audience,
                                    settings.scheduler_invoker_email))

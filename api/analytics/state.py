@@ -70,6 +70,9 @@ class ValkeyState:
             log.warning("valkey scan failed", extra={"error": type(exc).__name__})
             return []
 
+    async def ping(self) -> None:
+        await self._r.ping()
+
     async def aclose(self) -> None:
         await self._r.aclose()
 
