@@ -7,10 +7,12 @@ describe("JsonLogger release stamp", () => {
 
   beforeEach(() => {
     lines = [];
-    spy = jest.spyOn(process.stdout, "write").mockImplementation((chunk: string | Uint8Array) => {
-      lines.push(String(chunk));
-      return true;
-    });
+    spy = jest
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        lines.push(String(chunk));
+        return true;
+      });
   });
 
   afterEach(() => {
