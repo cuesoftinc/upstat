@@ -24,6 +24,7 @@ interface SeoProfile {
   sitemapRoutes: string[];
   /** sha256 of the committed src/app/favicon.ico, served at /favicon.ico. */
   faviconSha256: string;
+  titles?: Record<string, string>;
 }
 
 const PRODUCTS: Record<string, SeoProfile> = {
@@ -39,11 +40,50 @@ const PRODUCTS: Record<string, SeoProfile> = {
     faviconSha256:
       "5e362756b324e43dec5efd516687f5432c1b5be1b2273529e39db65ee152af82",
   },
-  upstat: {
+    upstat: {
     base: "https://upstat.cuesoft.io",
     sitemapRoutes: ["/", "/docs/api", "/status/upstat"],
     faviconSha256:
       "d6c2c8bb146708db10bd09f2d987b3884433e71a1fb992d87e509ad2766f1d2b",
+    titles: {
+      "/docs/api": "API reference",
+      "/signin": "Sign in",
+      "/status/upstat": "upstat status",
+      "/dashboard": "Overview",
+      "/dashboard/dashboards": "Dashboards",
+      "/dashboard/dashboards/demo": "Dashboard details",
+      "/dashboard/incidents": "Incidents",
+      "/dashboard/incidents/inc_42": "Incident details",
+      "/dashboard/logs": "Logs",
+      "/dashboard/metrics": "Metrics",
+      "/dashboard/metrics/summary": "Metrics summary",
+      "/dashboard/monitors": "Monitors",
+      "/dashboard/monitors/new": "New monitor",
+      "/dashboard/monitors/demo": "Monitor details",
+      "/dashboard/onboarding": "Get started",
+      "/dashboard/rum": "RUM",
+      "/dashboard/rum/drilldown": "RUM drilldown",
+      "/dashboard/rum/new": "New RUM app",
+      "/dashboard/services": "Services",
+      "/dashboard/settings/general": "General settings",
+      "/dashboard/settings/appearance": "Appearance settings",
+      "/dashboard/settings/integrations": "Integrations",
+      "/dashboard/settings/keys": "API keys",
+      "/dashboard/settings/members": "Members",
+      "/dashboard/settings/retention": "Retention",
+      "/dashboard/settings/usage": "Usage",
+      "/dashboard/settings/status-page": "Status page settings",
+      "/dashboard/slos": "SLOs",
+      "/dashboard/traces": "Traces",
+      "/dashboard/traces/explorer": "Trace explorer",
+      "/dashboard/traces/map": "Trace map",
+      "/dashboard/traces/services/checkout": "checkout service",
+      "/dashboard/uptime": "Uptime",
+      "/dashboard/uptime/new": "New uptime check",
+      "/dashboard/uptime/mon_docs": "Uptime details",
+      "/dashboard/uptime/checks/demo": "Check details",
+      "/dashboard/uptime/checks/demo/edit": "Edit check",
+    },
   },
 };
 
@@ -178,4 +218,34 @@ test("web manifest is linked, resolves, and carries the product identity", async
     const iconRes = await request.get(iconUrl.pathname + iconUrl.search);
     expect(iconRes.status(), icon.src).toBe(200);
   }
+});
+
+const TITLE_SUFFIX = " | Upstat";
+
+test("title table has no duplicates", () => {
+  test.skip(!product.titles, "no title table for this product");
+  const names = Object.values(product.titles ?? {});
+  expect(new Set(names).size, "page names must be unique").toBe(names.length);
+});
+
+for (const [route, name] of Object.entries(product.titles ?? {})) {
+  test(`title: ${route}`, async ({ page }) => {
+    await page.goto(route);
+    await expect(page).toHaveTitle(`${name}${TITLE_SUFFIX}`);
+  });
+}
+
+test("title: home keeps its own title, not the bare fallback", async ({
+  page,
+}) => {
+  test.skip(!product.titles, "no title table for this product");
+  await page.goto("/");
+  await expect(page).not.toHaveTitle("Upstat");
+  await expect(page).toHaveTitle(/telemetry/i);
+});
+
+test("title: an unknown route gets the not-found title", async ({ page }) => {
+  test.skip(!product.titles, "no title table for this product");
+  await page.goto("/this-route-does-not-exist");
+  await expect(page).toHaveTitle(`Page not found${TITLE_SUFFIX}`);
 });

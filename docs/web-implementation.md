@@ -923,10 +923,20 @@ Discoverability layer (per-product values only):
 - **og/twitter card** — `src/app/opengraph-image.png` (1200×630, App Router
   file convention): BrandMark bolt + lowercase wordmark + tagline on the
   dark token canvas; `twitter:card = summary_large_image`.
-- **Route metadata gaps closed**, `/signin` gets "Sign in, Upstat"
-  and `/status/{slug}` gets per-org
-  `generateMetadata` ("{slug} status, Upstat"), both were leaking the
-  root fallback.
+- **Route metadata gaps closed**, `/signin` gets "Sign in | Upstat" and
+  `/status/{slug}` gets per-org `generateMetadata`
+  ("{slug} status | Upstat"), so neither falls back to the root title. The
+  remaining app routes were covered in #473 (see "Document titles" below).
+- **Document titles (as-built, #473).** Every navigable page sets a unique,
+  page-first title, `<Page or resource> | Upstat` (WCAG 2.2 SC 2.4.2), built
+  with `pageTitle()` from `web/src/config/page-title.ts`. It returns an
+  absolute title, so the suffix is applied once and never doubled. Client
+  pages can't export metadata, so each route gets a sibling `layout.tsx`
+  (`generateMetadata` where the name is in the URL: `/status/{slug}`,
+  `/dashboard/traces/services/{service}`). `[id]` detail routes use static
+  titles ("Incident details") because their data loads client-side. The bare
+  `Upstat` title is the root default only; `e2e/seo.spec.ts` asserts every
+  route's title, so new routes go in its `titles` table.
 - **Icons**, `src/app/favicon.ico` (16/32/48/256 PNG-in-ICO) and
   `src/app/apple-icon.png` (180×180): the BrandMark bolt in brand green on
   the dark tile (neither product's mark).
