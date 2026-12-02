@@ -2,9 +2,11 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +21,28 @@ type noRows struct{}
 
 func (noRows) Rows(context.Context, string, string, map[string]string) ([]map[string]any, error) {
 	return nil, nil
+}
+
+type uptimeRecorder struct {
+	mu    sync.Mutex
+	calls []map[string]string
+}
+
+func (r *uptimeRecorder) Rows(_ context.Context, _, _ string, params map[string]string) ([]map[string]any, error) {
+	copied := make(map[string]string, len(params))
+	for k, v := range params {
+		copied[k] = v
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, copied)
+	return nil, nil
+}
+
+func (r *uptimeRecorder) snapshot() []map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]map[string]string(nil), r.calls...)
 }
 
 // TestErrorEnvelopeForFallbackAndUnauthorized covers the responses that
@@ -94,30 +118,38 @@ func TestUptimeDaysParsing(t *testing.T) {
 // malformed input is rejected, oversized input is clamped, and omitted input
 // keeps the historical 90-day default.
 func TestInternalUptimeDaysValidation(t *testing.T) {
-	mux := http.NewServeMux()
-	api := New(&telemetry.Service{CH: noRows{}, Now: func() time.Time { return time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC) }}, nil, Internal{Token: "internal-secret"})
-	api.Register(mux)
+	clock := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	firstDay := func(n int) string {
+		return clock.AddDate(0, 0, -(n - 1)).Truncate(24 * time.Hour).UTC().Format("2006-01-02 15:04:05.000000000")
+	}
+	clamped := firstDay(telemetry.MaxUptimeDays)
 
 	cases := []struct {
 		name, query string
 		status      int
 		body        string
+		wantFirst   string
+		wantCalls   int
 	}{
-		{"omitted", "", http.StatusOK, "{}"},
-		{"one day", "&days=1", http.StatusOK, "{}"},
-		{"retention ceiling", "&days=400", http.StatusOK, "{}"},
-		{"over ceiling", "&days=401", http.StatusOK, "{}"},
-		{"huge", "&days=999999999999", http.StatusOK, "{}"},
-		{"beyond uint64", "&days=999999999999999999999999999999", http.StatusOK, "{}"},
-		{"explicit empty", "&days=", http.StatusBadRequest, "bad_shape"},
-		{"malformed", "&days=abc", http.StatusBadRequest, "bad_shape"},
-		{"zero", "&days=0", http.StatusBadRequest, "bad_shape"},
-		{"negative", "&days=-1", http.StatusBadRequest, "bad_shape"},
-		{"negative overflow", "&days=-999999999999999999999999", http.StatusBadRequest, "bad_shape"},
+		{"omitted", "", http.StatusOK, "m1", firstDay(telemetry.DefaultUptimeDays), 2},
+		{"one day", "&days=1", http.StatusOK, "m1", firstDay(1), 2},
+		{"retention ceiling", "&days=400", http.StatusOK, "m1", clamped, 2},
+		{"over ceiling", "&days=401", http.StatusOK, "m1", clamped, 2},
+		{"huge", "&days=999999999999", http.StatusOK, "m1", clamped, 2},
+		{"beyond uint64", "&days=999999999999999999999999999999", http.StatusOK, "m1", clamped, 2},
+		{"explicit empty", "&days=", http.StatusBadRequest, "bad_shape", "", 0},
+		{"malformed", "&days=abc", http.StatusBadRequest, "bad_shape", "", 0},
+		{"zero", "&days=0", http.StatusBadRequest, "bad_shape", "", 0},
+		{"negative", "&days=-1", http.StatusBadRequest, "bad_shape", "", 0},
+		{"negative overflow", "&days=-999999999999999999999999", http.StatusBadRequest, "bad_shape", "", 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/internal/v1/uptime?org_id=o1"+tc.query, nil)
+			reader := &uptimeRecorder{}
+			mux := http.NewServeMux()
+			New(&telemetry.Service{CH: reader, Now: func() time.Time { return clock }}, nil, Internal{Token: "internal-secret"}).Register(mux)
+
+			req := httptest.NewRequest(http.MethodGet, "/internal/v1/uptime?org_id=o1&monitor_ids=m1"+tc.query, nil)
 			req.Header.Set("X-Internal-Token", "internal-secret")
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
@@ -127,6 +159,24 @@ func TestInternalUptimeDaysValidation(t *testing.T) {
 			}
 			if !strings.Contains(rec.Body.String(), tc.body) {
 				t.Errorf("body = %q, want it to contain %q", rec.Body.String(), tc.body)
+			}
+			if tc.status == http.StatusOK {
+				var out map[string]telemetry.UptimeSummary
+				if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+					t.Fatalf("decode body: %v", err)
+				}
+				if _, ok := out["m1"]; !ok {
+					t.Errorf("body = %q, want an m1 uptime summary", rec.Body.String())
+				}
+			}
+			calls := reader.snapshot()
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("telemetry calls = %d, want %d", len(calls), tc.wantCalls)
+			}
+			if tc.wantFirst != "" {
+				if got := calls[0]["f"]; got != tc.wantFirst {
+					t.Errorf("first day = %q, want %q", got, tc.wantFirst)
+				}
 			}
 		})
 	}
