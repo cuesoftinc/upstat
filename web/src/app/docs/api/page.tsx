@@ -9,7 +9,7 @@ import { DocsApiView } from "@/components/docs/DocsApiView";
  * shell carries the route metadata; the view is client-composed.
  */
 
-const TITLE = "API reference — Upstat";
+const TITLE = "API reference";
 const DESCRIPTION =
   "Interactive reference for the Upstat HTTP API — events ingestion, stats, query and alerts, rendered live from the repo's OpenAPI document.";
 
