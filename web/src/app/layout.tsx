@@ -27,9 +27,9 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://upstat.cuesoft.io"),
   title: {
     default: "Upstat",
-    template: "%s | Upstat"
+    template: "%s | Upstat",
   },
-    description: "All your telemetry. One open platform.",
+  description: "All your telemetry. One open platform.",
   // Every route's canonical is its own path, resolved against metadataBase.
   alternates: { canonical: "./" },
 };

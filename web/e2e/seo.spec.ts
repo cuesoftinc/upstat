@@ -40,7 +40,7 @@ const PRODUCTS: Record<string, SeoProfile> = {
     faviconSha256:
       "5e362756b324e43dec5efd516687f5432c1b5be1b2273529e39db65ee152af82",
   },
-    upstat: {
+  upstat: {
     base: "https://upstat.cuesoft.io",
     sitemapRoutes: ["/", "/docs/api", "/status/upstat"],
     faviconSha256:
