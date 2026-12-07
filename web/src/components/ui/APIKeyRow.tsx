@@ -4,11 +4,14 @@ import { clsx } from "clsx";
 import { Check, Copy, Key, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { ApiKey } from "@/models";
+import { DeniedHint } from "./DeniedHint";
 import { StatusPill, type StatusPillStatus } from "./StatusPill";
 
 export interface APIKeyRowProps {
   apiKey: ApiKey;
   onRevoke?: () => void;
+  /** Why this role cannot revoke; disables the control. */
+  revokeDenied?: string | null;
   className?: string;
 }
 
@@ -37,7 +40,12 @@ const SCOPE_SIGNALS: Record<ApiKey["scope"], string[]> = {
  * rejection counter. Master anatomy: key icon · name · masked key chip ·
  * per-signal scope chips · grace/rejects meta · labeled StatusPill.
  */
-export function APIKeyRow({ apiKey, onRevoke, className }: APIKeyRowProps) {
+export function APIKeyRow({
+  apiKey,
+  onRevoke,
+  revokeDenied,
+  className,
+}: APIKeyRowProps) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -120,14 +128,17 @@ export function APIKeyRow({ apiKey, onRevoke, className }: APIKeyRowProps) {
         className="shrink-0"
       />
       {onRevoke && apiKey.status !== "revoked" && (
-        <button
-          type="button"
-          aria-label={`Revoke ${apiKey.name}`}
-          onClick={onRevoke}
-          className="text-text-2 transition-colors duration-[var(--duration-fast)] hover:text-crit"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
+        <DeniedHint reason={revokeDenied}>
+          <button
+            type="button"
+            aria-label={`Revoke ${apiKey.name}`}
+            onClick={onRevoke}
+            disabled={Boolean(revokeDenied)}
+            className="text-text-2 transition-colors duration-[var(--duration-fast)] hover:text-crit disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-text-2"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        </DeniedHint>
       )}
     </div>
   );

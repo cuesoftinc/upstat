@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { RequestError } from "@/components/ui/RequestError";
 import { StatusPill } from "@/components/ui/StatusPill";
@@ -15,6 +14,8 @@ import {
   useSyntheticRunController,
   useSyntheticsController,
 } from "@/controllers/synthetics";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 function totalLabel(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`;
@@ -32,6 +33,7 @@ function viewportLabel(viewport: string): string {
  * `?run=` selects a run; the latest renders by default.
  */
 export default function SyntheticRunPage() {
+  const perms = usePermissions();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const runId = useSearchParams().get("run");
@@ -98,7 +100,8 @@ export default function SyntheticRunPage() {
         >
           Edit check
         </Link>
-        <Button
+        <GatedButton
+          denied={perms.denied("synthetic.run")}
           kind="quiet"
           size="sm"
           className="ml-auto"
@@ -111,7 +114,7 @@ export default function SyntheticRunPage() {
           data-testid="run-once"
         >
           Run once
-        </Button>
+        </GatedButton>
       </header>
 
       {run ? (

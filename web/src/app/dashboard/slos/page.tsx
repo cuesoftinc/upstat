@@ -9,7 +9,8 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import type { SliSource } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
 import { useSlosController } from "@/controllers/slos";
-
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 const WINDOWS = ["30d", "7d", "90d"];
 
 /**
@@ -25,7 +26,7 @@ export default function SlosPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [defineOpen, setDefineOpen] = useState(true);
-
+  const perms = usePermissions();
   const sourceOptions = [
     ...(monitors.data ?? [])
       .filter((m) => m.active)
@@ -78,9 +79,13 @@ export default function SlosPage() {
     <div data-testid="slos" className="flex flex-col gap-6 px-6 py-5">
       <header className="flex items-center justify-between">
         <h1 className="text-[20px] font-semibold">SLOs</h1>
-        <Button onClick={() => setDefineOpen(true)} data-testid="new-slo">
+        <GatedButton
+          onClick={() => setDefineOpen(true)}
+          data-testid="new-slo"
+          denied={perms.denied("slo.create")}
+        >
           New SLO
-        </Button>
+        </GatedButton>
       </header>
 
       {loading ? (

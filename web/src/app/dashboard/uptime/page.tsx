@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Button } from "@/components/ui/Button";
 import { MonitorRow } from "@/components/ui/MonitorRow";
 import { RequestError } from "@/components/ui/RequestError";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -15,6 +14,8 @@ import {
 } from "@/controllers/monitors";
 import { useSyntheticsController } from "@/controllers/synthetics";
 import { ageLabel } from "@/controllers/shell";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /**
  * B7 Synthetics & Uptime (Figma 130:2120) — UptimeCards + the check list
@@ -22,6 +23,7 @@ import { ageLabel } from "@/controllers/shell";
  * checks section (OBS-011); "New check" opens the B7 builder.
  */
 export default function UptimePage() {
+  const perms = usePermissions();
   const router = useRouter();
   const ctrl = useMonitorsController();
   const cards = useUptimeCardsController(ctrl.data);
@@ -33,12 +35,13 @@ export default function UptimePage() {
     <div className="flex flex-col gap-6 px-6 py-5" data-testid="uptime-page">
       <header className="flex items-center justify-between">
         <h1 className="text-[20px] font-semibold">Synthetics &amp; Uptime</h1>
-        <Button
+        <GatedButton
+          denied={perms.denied("synthetic.create")}
           onClick={() => router.push("/dashboard/uptime/new")}
           data-testid="new-check"
         >
           New check
-        </Button>
+        </GatedButton>
       </header>
 
       {/* UptimeCard strips */}

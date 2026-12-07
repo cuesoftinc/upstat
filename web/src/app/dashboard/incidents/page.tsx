@@ -2,12 +2,13 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button } from "@/components/ui/Button";
 import { SevChip, type Sev } from "@/components/ui/SevChip";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ageLabel } from "@/controllers/shell";
 import { useIncidentsController } from "@/controllers/incidents";
 import { DeclareIncidentModal } from "./DeclareIncidentModal";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /**
  * B9 incident feed (Figma 131:2901) + declare-incident modal (173:5805):
@@ -15,6 +16,7 @@ import { DeclareIncidentModal } from "./DeclareIncidentModal";
  * timeline (MI-10) and reflects on the public status page.
  */
 export default function IncidentsPage() {
+  const perms = usePermissions();
   const router = useRouter();
   const { data, loading } = useIncidentsController();
   const [declareOpen, setDeclareOpen] = useState(false);
@@ -23,12 +25,13 @@ export default function IncidentsPage() {
     <div data-testid="incidents" className="flex flex-col gap-6 px-6 py-5">
       <header className="flex items-center justify-between">
         <h1 className="text-[20px] font-semibold">Incidents</h1>
-        <Button
+        <GatedButton
+          denied={perms.denied("incident.declare")}
           onClick={() => setDeclareOpen(true)}
           data-testid="declare-incident"
         >
           Declare incident
-        </Button>
+        </GatedButton>
       </header>
 
       {loading ? (
