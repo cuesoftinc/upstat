@@ -114,10 +114,13 @@ func (s *Services) CurrentOrg(ctx context.Context, c *Caller) (*model.Org, error
 		return nil, notFound("org")
 	}
 	var out *model.Org
-	err := s.DB.AsSystem(ctx, func(tx pgx.Tx) (err error) {
+		err := s.DB.AsSystem(ctx, func(tx pgx.Tx) (err error) {
 		out, err = repository.OrgByID(ctx, tx, c.OrgID)
 		return err
 	})
+	if err == nil && out != nil {
+		out.Role = c.Role
+	}
 	return out, orNotFound(err, "org")
 }
 
