@@ -8,6 +8,7 @@
 import { RequestError } from "@/components/ui/RequestError";
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { RETENTION_ROWS, formatRetention } from "@/config/retention";
 import { APIKeyRow } from "@/components/ui/APIKeyRow";
 import { AlertChannelCard } from "@/components/ui/AlertChannelCard";
 import { Button } from "@/components/ui/Button";
@@ -435,13 +436,6 @@ export function IntegrationsSection() {
   );
 }
 
-const RETENTION_ROWS = [
-  { label: "Metrics", value: "15 months of rollups" },
-  { label: "Logs", value: "30 days indexed" },
-  { label: "Traces", value: "15 days, tail-sampled" },
-  { label: "RUM events", value: "13 months" },
-];
-
 export function RetentionSection() {
   return (
     <section
@@ -459,7 +453,7 @@ export function RetentionSection() {
           >
             <dt className="text-[13px] font-medium text-text">{row.label}</dt>
             <dd className="font-data m-0 text-[12px] text-text-2">
-              {row.value}
+              {formatRetention(row.ttl)}
             </dd>
           </div>
         ))}
@@ -474,7 +468,6 @@ const PRIVACY_ROWS = [
     value: "daily-rotating salt, no cross-day tracking",
   },
   { label: "Raw IP addresses", value: "never stored" },
-  { label: "Export & delete", value: "self-serve via API, org-scoped" },
 ];
 
 /* ------------------------------------------------------------------ */
