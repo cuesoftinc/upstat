@@ -1,35 +1,41 @@
 # Upstat — API Surface
 
-> Current surface verified against the api/common handlers and the web app.
-> Every route is HTTP/JSON; [api/openapi.yaml](api/openapi.yaml) is the
-> contract. This file maps it to the PRD and defines the target additions.
+> Current surface verified against the service route registrations and the web
+> app. Most routes are HTTP/JSON; OTLP ingests also accept protobuf.
+> [api/openapi.yaml](api/openapi.yaml) is the contract. This file maps it to the PRD and defines the target additions.
 > Markers: **[Current]**, **[PRD]**, **[Proposed]**.
 
 ## 1. Current surface **[Current]**
 
-### HTTP (api/common :8080, h2c)
+### HTTP services
 
 | Endpoint | Notes |
 | --- | --- |
-| `GET /health`, `GET /ready` (both services) | probes |
+| `GET /health`, `GET /ready` (all services) | probes; `functions/probe` answers `{"status":"up","region":...}` for either |
 | `GET /v1/monitors`, `POST /v1/monitors` (api/common) | list and create; session cookie or `Authorization: Bearer`; owner-scoped |
 | `GET /v1/monitors/{id}`, `PATCH /v1/monitors/{id}`, `DELETE /v1/monitors/{id}` (api/common) | read, update (name, target, type) and delete; owner-scoped; 404 `not_found` for another owner's monitor |
-| `GET /v1/monitors/{id}/checks?limit=` (api/common) | public; returns `monitor_id`, `days`, `recent_checks`, `uptime_90d_pct`; `limit` defaults to 50, capped at 500 |
-| `GET /v1/status/{ownerId}` (api/common) | public status page: `monitors`, `active_incidents`, `historical_incidents`, `uptime_percentage`, `total_checks`, `successful_checks` (checks counted over 24 hours) |
+| `GET /v1/monitors/{id}/checks` (api/common) | session-authenticated and owner-scoped; returns `monitor_id`, a 90-day `days` strip, the last 50 `recent_checks` from the last 7 days and `uptime_90d_pct` |
+| `GET /v1/status/{slug}` (api/common) | public status page: `slug`, `org_name`, `overall`, `updated_at`, `components` (`status`, `days`, `uptime_pct`, `p95_ms`) and up to 90 days of `incidents`; 404 `not_found` for an unknown slug |
 | `GET /v1/auth/sso/google?cv=`, `GET /v1/auth/sso/google/callback` (api/common) | Google sign-in: PKCE start, state-checked callback that redirects to the web app `/auth/callback?handoff=` |
 | `POST /v1/auth/sso/exchange`, `GET /v1/auth/me`, `POST /v1/auth/logout` (api/common) | handoff-for-session exchange (sets the session cookie), identity read, cookie clear; credentialed CORS for allowed origins |
-| `GET /insights/{monitor_id}`, `POST /analyze/{monitor_id}` (observability :8081) | insight read/trigger; observability reads checks from api/common over HTTP |
+| `POST /v1/events`, `POST /v1/traces`, `POST /v1/metrics`, `POST /v1/logs` (api/observability :8081) | product/RUM ingest and OTLP/HTTP export; property-key and origin checks |
+| `POST /internal/jobs/{name}` (api/common, api/analytics), `POST /internal/settle` (api/analytics) | scheduler jobs (`run-checks`, `prune`, `evaluate`, `insights`) and the settle drain; service auth |
+| `POST /check`, `POST /run` (functions/probe) | one HTTP check and one synthetic run, called by api/common; service auth |
 
-Errors use one envelope: `{"error":{"code","message","details"}}` with stable
-snake_case codes (`bad_shape`, `not_found`, `internal`).
+Most errors use one envelope: `{"error":{"code","message","details"}}` with stable
+snake_case codes (`bad_shape`, `not_found`, `internal`). Exceptions: OTLP
+forwards the collector response unchanged, and api/common scheduler jobs return
+`{"error":"..."}`.
 
-## 1a. Service topology for new surfaces **[Decided]**
+## 1a. Service topology **[Current]**
 
-| Surface | Service | Port | Hostname | CORS/origin enforcement |
-| --- | --- | --- | --- | --- |
-| `/v1/events`, `/v1/stats`, `/v1/query`, `/v1/channels`, `/v1/monitors/*/rules` | **api/common** (Go, HTTP mux with h2c) | 8080 | `api-upstat.cuesoft.io` | in-app middleware (origin allowlist per property for /v1/events; standard CORS for user routes) |
-| `upstat.js` static | web | 3000 | `upstat.cuesoft.io/upstat.js` | n/a (public asset) |
-| OTLP gRPC/HTTP (OBS-001) | ingest gateway (new service at OBS-001) | 4317/4318 | `ingest.upstat.cuesoft.io` | key-authed, no browser CORS |
+| Surface | Service | Port | Auth |
+| --- | --- | --- | --- |
+| `/v1/events` | **api/observability** (Node) | 8081 | property key + origin allowlist |
+| `/v1/stats`, `/v1/query`, `/v1/logs`, `/v1/traces`, `/v1/services`, `/v1/rum/*` | **api/query** (Go, ClickHouse reads) | 8083 | session or internal token |
+| `/v1/channels`, `/v1/rules` | **api/common** (Go, HTTP mux with h2c) | 8080 | session |
+| OTLP/gRPC + OTLP/HTTP | **api/observability** | 4317 / 8081 | ingest key |
+| `upstat.js` static | web | 3000 | n/a (public asset) |
 
 ## 2. Target surface — monitors & alerts
 

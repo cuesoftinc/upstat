@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	specFile         = "../../../../docs/api/openapi.yaml"
-	queryModuleRoot  = "../.."
-	commonModuleRoot = "../../../common"
-	nestSourceRoot   = "../../../observability/src"
-	jobsSourceFile   = "../../../common/internal/jobs/handler.go"
+	specFile            = "../../../../docs/api/openapi.yaml"
+	queryModuleRoot     = "../.."
+	commonModuleRoot    = "../../../common"
+	nestSourceRoot      = "../../../observability/src"
+	jobsSourceFile      = "../../../common/internal/jobs/handler.go"
+	analyticsSourceRoot = "../../../analytics"
+	probeSourceFile     = "../../../../functions/probe/main.py"
 )
 
 var httpMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}
@@ -48,6 +50,14 @@ func TestOpenAPICoversAllRegisteredRoutes(t *testing.T) {
 	for _, file := range nestControllerFiles(t) {
 		collectNestRoutes(t, file, routes)
 	}
+	analyticsRoutes := 0
+	for _, file := range pythonRouteFiles(t, analyticsSourceRoot) {
+		analyticsRoutes += collectFastAPIRoutes(t, file, routes)
+	}
+	if analyticsRoutes == 0 {
+		t.Fatalf("no FastAPI routes discovered under %s; check discovery roots", analyticsSourceRoot)
+	}
+	collectFunctionFrameworkRoutes(t, probeSourceFile, routes)
 
 	data, err := os.ReadFile(specFile)
 	if err != nil {
@@ -84,9 +94,13 @@ func TestOpenAPICoversAllRegisteredRoutes(t *testing.T) {
 	}
 	refs := map[string]bool{}
 	securityNames := map[string]bool{}
-	collectReferences(root, refs, securityNames)
+	invalidRefs := map[string]bool{}
+	collectReferences(root, refs, securityNames, invalidRefs)
 
-	var missing, undocumented, badRefs, badSecurity []string
+	var missing, undocumented, badRefs, badSecurity, unused []string
+	for ref := range invalidRefs {
+		badRefs = append(badRefs, ref)
+	}
 	for route := range routes {
 		if !spec[route] {
 			missing = append(missing, route)
@@ -97,30 +111,44 @@ func TestOpenAPICoversAllRegisteredRoutes(t *testing.T) {
 			undocumented = append(undocumented, route)
 		}
 	}
-	componentRef := regexp.MustCompile(`^#/components/([A-Za-z]+)/([A-Za-z0-9._-]+)$`)
+	usedComponents := map[string]bool{}
 	for ref := range refs {
-		match := componentRef.FindStringSubmatch(ref)
-		if match == nil {
+		if !strings.HasPrefix(ref, "#/") {
+			badRefs = append(badRefs, "external or malformed $ref: "+ref)
 			continue
 		}
-		values, ok := components[match[1]]
-		if !ok {
-			badRefs = append(badRefs, ref)
+		if _, ok := resolveLocalRef(root, ref); !ok {
+			badRefs = append(badRefs, "unresolved $ref: "+ref)
 			continue
 		}
-		if _, ok := values[match[2]]; !ok {
-			badRefs = append(badRefs, ref)
+		parts := strings.Split(strings.TrimPrefix(ref, "#/"), "/")
+		if len(parts) >= 3 && parts[0] == "components" {
+			name, ok := decodeRefToken(parts[2])
+			if !ok {
+				badRefs = append(badRefs, "invalid JSON Pointer escape in $ref: "+ref)
+				continue
+			}
+			usedComponents[parts[1]+"/"+name] = true
 		}
 	}
 	for name := range securityNames {
+		usedComponents["securitySchemes/"+name] = true
 		if _, ok := doc.Components.SecuritySchemes[name]; !ok {
 			badSecurity = append(badSecurity, name)
+		}
+	}
+	for kind, values := range components {
+		for name := range values {
+			if !usedComponents[kind+"/"+name] {
+				unused = append(unused, kind+"/"+name)
+			}
 		}
 	}
 	sort.Strings(missing)
 	sort.Strings(undocumented)
 	sort.Strings(badRefs)
 	sort.Strings(badSecurity)
+	sort.Strings(unused)
 	if len(missing) > 0 {
 		t.Errorf("routes missing from the OpenAPI spec:\n%s", strings.Join(missing, "\n"))
 	}
@@ -128,37 +156,270 @@ func TestOpenAPICoversAllRegisteredRoutes(t *testing.T) {
 		t.Errorf("spec paths with no registered route:\n%s", strings.Join(undocumented, "\n"))
 	}
 	if len(badRefs) > 0 {
-		t.Errorf("OpenAPI references undefined components:\n%s", strings.Join(badRefs, "\n"))
+		t.Errorf("OpenAPI has invalid references:\n%s", strings.Join(badRefs, "\n"))
 	}
 	if len(badSecurity) > 0 {
 		t.Errorf("OpenAPI security requirements reference undefined schemes:\n%s", strings.Join(badSecurity, "\n"))
 	}
+	if len(unused) > 0 {
+		t.Errorf("OpenAPI components are never referenced:\n%s", strings.Join(unused, "\n"))
+	}
 }
 
-func collectReferences(value any, refs, securityNames map[string]bool) {
+func collectReferences(value any, refs, securityNames, invalidRefs map[string]bool) {
+	collectReferencesAt(value, "$", refs, securityNames, invalidRefs)
+}
+
+func collectReferencesAt(value any, location string, refs, securityNames, invalidRefs map[string]bool) {
 	switch v := value.(type) {
 	case map[string]any:
 		for key, item := range v {
+			path := location + "." + key
 			if key == "$ref" {
-				if ref, ok := item.(string); ok {
+				ref, ok := item.(string)
+				if !ok {
+					invalidRefs[path+" $ref value is not a string"] = true
+				} else {
 					refs[ref] = true
 				}
 			}
-			if key == "security" {
-				for _, requirement := range toSlice(item) {
-					if names, ok := requirement.(map[string]any); ok {
-						for name := range names {
-							securityNames[name] = true
-						}
+			if key == "security" && isOperationLocation(location) {
+				requirements, ok := item.([]any)
+				if !ok {
+					invalidRefs[path+" security value is not a list"] = true
+				}
+				for _, requirement := range requirements {
+					names, ok := requirement.(map[string]any)
+					if !ok {
+						invalidRefs[path+" security requirement is not an object"] = true
+						continue
+					}
+					for name := range names {
+						securityNames[name] = true
 					}
 				}
 			}
-			collectReferences(item, refs, securityNames)
+			collectReferencesAt(item, path, refs, securityNames, invalidRefs)
 		}
 	case []any:
-		for _, item := range v {
-			collectReferences(item, refs, securityNames)
+		for i, item := range v {
+			collectReferencesAt(item, location+"["+strconv.Itoa(i)+"]", refs, securityNames, invalidRefs)
 		}
+	}
+}
+
+func isOperationLocation(location string) bool {
+	segments := strings.Split(location, ".")
+	return len(segments) >= 4 && segments[1] == "paths" && isHTTPMethod(segments[len(segments)-1])
+}
+
+func resolveLocalRef(root any, ref string) (any, bool) {
+	if !strings.HasPrefix(ref, "#/") {
+		return nil, false
+	}
+	var current any = root
+	for _, token := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
+		name, ok := decodeRefToken(token)
+		if !ok {
+			return nil, false
+		}
+		switch v := current.(type) {
+		case map[string]any:
+			next, found := v[name]
+			if !found {
+				return nil, false
+			}
+			current = next
+		case []any:
+			if !canonicalIndex(name) {
+				return nil, false
+			}
+			index, err := strconv.Atoi(name)
+			if err != nil || index >= len(v) {
+				return nil, false
+			}
+			current = v[index]
+		default:
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+func decodeRefToken(token string) (string, bool) {
+	var out strings.Builder
+	for i := 0; i < len(token); i++ {
+		if token[i] != '~' {
+			out.WriteByte(token[i])
+			continue
+		}
+		if i+1 >= len(token) {
+			return "", false
+		}
+		switch token[i+1] {
+		case '0':
+			out.WriteByte('~')
+		case '1':
+			out.WriteByte('/')
+		default:
+			return "", false
+		}
+		i++
+	}
+	return out.String(), true
+}
+
+func canonicalIndex(value string) bool {
+	if value == "0" {
+		return true
+	}
+	if value == "" || value[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func pythonRouteFiles(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	decorator := regexp.MustCompile(`@[A-Za-z_][A-Za-z0-9_]*\.(get|post|put|patch|delete|options|head|route)\s*\(`)
+	nonDecorator := regexp.MustCompile(`\.(add_api_route|add_route|add_websocket_route|route)\s*\(`)
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".py") || strings.HasSuffix(path, "_test.py") ||
+			strings.HasPrefix(entry.Name(), "test_") || strings.Contains(path, "__pycache__") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if decorator.Match(data) || nonDecorator.Match(data) || regexp.MustCompile(`\b(?:FastAPI|APIRouter)\s*\(`).Match(data) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(files)
+	return files
+}
+
+func collectFastAPIRoutes(t *testing.T, file string, routes map[string]bool) int {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerCall := regexp.MustCompile(`\b(?:include_router|APIRouter)\s*\(`)
+	prefix := regexp.MustCompile(`\bprefix\s*=`)
+	for _, bounds := range routerCall.FindAllIndex(data, -1) {
+		open := bounds[1] - 1
+		if prefix.MatchString(callArguments(data, open)) {
+			t.Fatalf("router prefix in %s is not understood by route discovery; add the routes explicitly to the drift guard", file)
+		}
+	}
+	nonDecorator := regexp.MustCompile(`\.(add_api_route|add_route|add_websocket_route|route)\s*\(`)
+	if nonDecorator.Match(data) || regexp.MustCompile(`@[A-Za-z_][A-Za-z0-9_]*\.route\s*\(`).Match(data) {
+		t.Fatalf("non-decorator route registration in %s is not understood by route discovery; add the route explicitly to the drift guard", file)
+	}
+	decorator := regexp.MustCompile(`@[A-Za-z_][A-Za-z0-9_]*\.(get|post|put|patch|delete|options|head)\s*\(\s*['"]([^'"]+)['"]`)
+	matches := decorator.FindAllSubmatch(data, -1)
+	for _, match := range matches {
+		addMethodRoute(t, routes, string(match[1]), string(match[2]))
+	}
+	if len(matches) == 0 && regexp.MustCompile(`\b(?:FastAPI|APIRouter)\s*\(`).Match(data) {
+		t.Fatalf("a FastAPI app or router in %s registered no routes understood by the drift guard", file)
+	}
+	return len(matches)
+}
+
+func callArguments(data []byte, open int) string {
+	depth, quote := 0, byte(0)
+	escaped := false
+	for i := open; i < len(data); i++ {
+		c := data[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return string(data[open+1 : i])
+			}
+		}
+	}
+	return string(data[open+1:])
+}
+
+func collectFunctionFrameworkRoutes(t *testing.T, file string, routes map[string]bool) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`@functions_framework\.http`).Match(data) {
+		t.Fatalf("no functions_framework.http entry point in %s", file)
+	}
+	count, handledChecks := 0, 0
+	membership := regexp.MustCompile(`request\.path\s+in`)
+	methodEqual := regexp.MustCompile(`request\.method\s*==\s*['"]([A-Z]+)['"]`)
+	quotedPath := regexp.MustCompile(`['"](/[^'"]+)['"]`)
+	for _, line := range strings.Split(string(data), "\n") {
+		if !membership.MatchString(line) {
+			continue
+		}
+		method := methodEqual.FindStringSubmatch(line)
+		if method == nil {
+			continue
+		}
+		handledChecks++
+		for _, path := range quotedPath.FindAllStringSubmatch(line, -1) {
+			addMethodRoute(t, routes, method[1], path[1])
+			count++
+		}
+	}
+	methodGuard := regexp.MustCompile(`request\.method\s*!=\s*['"]([A-Z]+)['"]`)
+	pathEqual := regexp.MustCompile(`request\.path\s*==\s*['"]([^'"]+)['"]`)
+	for _, match := range pathEqual.FindAllSubmatchIndex(data, -1) {
+		path := string(data[match[2]:match[3]])
+		method := ""
+		for _, guard := range methodGuard.FindAllSubmatch(data[:match[0]], -1) {
+			method = string(guard[1])
+		}
+		if method == "" {
+			t.Fatalf("cannot resolve method for probe path %s in %s", path, file)
+		}
+		addMethodRoute(t, routes, method, path)
+		count++
+		handledChecks++
+	}
+	pathChecks := len(regexp.MustCompile(`request\.path\b`).FindAll(data, -1))
+	if handledChecks != pathChecks {
+		t.Fatalf("probe discovery handled %d of %d request.path checks in %s; update the guard for the new style", handledChecks, pathChecks, file)
+	}
+	if count == 0 {
+		t.Fatalf("no functions-framework routes discovered in %s", file)
 	}
 }
 
