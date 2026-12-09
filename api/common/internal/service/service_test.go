@@ -609,6 +609,66 @@ func TestDeliveriesDriveTheFeedAndChannelHealth(t *testing.T) {
 	}
 }
 
+func TestEmailChannelVerificationCodeExpiryAttemptsAndConfirmation(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	start := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	e.s.Now = func() time.Time { return start }
+
+	newCode := func(target string) (*model.Channel, string) {
+		t.Helper()
+		ch, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "email", Target: target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.s.VerifyChannel(ctx, c, ch.ID); err != nil {
+			t.Fatal(err)
+		}
+		var code string
+		if err := e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT payload->>'code' FROM outbox WHERE event = $1 ORDER BY id DESC LIMIT 1`, bus.EventVerifyRequested).Scan(&code)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(code) != 6 {
+			t.Fatalf("verification code has length %d", len(code))
+		}
+		return ch, code
+	}
+
+	limited, limitedCode := newCode("limited@example.com")
+	wrongCode := "000000"
+	if limitedCode == wrongCode {
+		wrongCode = "000001"
+	}
+	for i := 0; i < 2; i++ {
+		if err := e.s.ConfirmEmailChannel(ctx, c, limited.ID, wrongCode); code(err) != "invalid_code" {
+			t.Fatalf("wrong code attempt %d: %v", i+1, err)
+		}
+	}
+	if err := e.s.ConfirmEmailChannel(ctx, c, limited.ID, wrongCode); code(err) != "attempts_exhausted" {
+		t.Fatalf("third wrong code attempt: %v", err)
+	}
+
+	start = start.Add(13 * time.Minute)
+	expiring, expiringCode := newCode("expiring@example.com")
+	start = start.Add(15 * time.Minute)
+	if err := e.s.ConfirmEmailChannel(ctx, c, expiring.ID, expiringCode); code(err) != "code_expired" {
+		t.Fatalf("expired code: %v", err)
+	}
+
+	start = start.Add(13 * time.Minute)
+	valid, validCode := newCode("valid@example.com")
+	if err := e.s.ConfirmEmailChannel(ctx, c, valid.ID, validCode); err != nil {
+		t.Fatalf("confirm valid code: %v", err)
+	}
+	got, err := e.s.GetChannel(ctx, c, valid.ID)
+	if err != nil || got.Health != "verified" {
+		t.Fatalf("confirmed email channel: err=%v channel=%+v", err, got)
+	}
+}
+
 type sender struct {
 	p    *bus.Producer
 	sent []kgo.Message

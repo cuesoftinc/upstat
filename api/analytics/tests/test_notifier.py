@@ -124,6 +124,28 @@ async def test_verification_reports_its_outcome(config, state, published, clock)
     assert d["kind"] == "verify" and d["state"] == "delivered" and d["channel_id"] == CH
 
 
+async def test_email_verification_sends_code_without_marking_it_verified(config, state, published, clock):
+    setup(config)
+    config.channels[CH].update(kind="email", target="ada@example.com", health="unverified")
+    sender = FakeSender()
+    await Notifier(config, state, published, sender, "", clock).on_verify(
+        {"channel_id": CH, "org_id": ORG, "requested_at": "2026-10-28T12:00:00Z", "code": "012345"}, "req-email")
+    [sent] = sender.sent
+    assert sent["subject"] == "[Upstat] Verify your alert email"
+    assert "012345" in sent["text"] and "15 minutes" in sent["text"]
+    assert config.channels[CH]["health"] == "unverified"
+    [delivery] = published.of(bus.DELIVERY)
+    assert delivery["state"] == "delivered" and delivery["kind"] == "verify"
+
+
+async def test_unverified_email_channel_is_skipped_for_alerts(config, state, published, clock):
+    setup(config)
+    config.channels[CH].update(kind="email", target="ada@example.com", health="unverified")
+    sender = FakeSender()
+    await Notifier(config, state, published, sender, "", clock).on_transition(transition(1, "up", "down"), None)
+    assert sender.sent == []
+
+
 def test_signature_matches_the_documented_recipe():
     body = b'{"version":1}'
     assert sign("secret", body) == hmac.new(b"secret", body, hashlib.sha256).hexdigest()
