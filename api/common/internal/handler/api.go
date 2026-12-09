@@ -326,6 +326,9 @@ func (a *API) Register(mux *http.ServeMux) {
 		in, ok := body[service.ChannelInput](w, r)
 		if ok {
 			out, err := s.CreateChannel(r.Context(), c, *in)
+			if err == nil && out != nil && out.SigningSecret != "" {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			a.respond(w, r, 201, out, err)
 		}
 	})
@@ -338,6 +341,13 @@ func (a *API) Register(mux *http.ServeMux) {
 	})
 	write("POST", "/v1/channels/{id}/verify", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
 		out, err := s.VerifyChannel(r.Context(), c, id(r))
+		a.respond(w, r, 200, out, err)
+	})
+	write("POST", "/v1/channels/{id}/rotate", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
+		out, err := s.RotateChannelSecret(r.Context(), c, id(r))
+		if err == nil && out != nil && out.SigningSecret != "" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		a.respond(w, r, 200, out, err)
 	})
 	get("/v1/rules", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
