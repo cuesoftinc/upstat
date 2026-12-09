@@ -35,11 +35,12 @@ snake_case codes (`bad_shape`, `not_found`, `internal`).
 
 The alert surface is HTTP (**U-5: HTTP-only for new surfaces**) —
 `POST /v1/channels`, `/v1/channels/{id}/verify`,
-`POST /v1/channels/{id}/rotate`, `/v1/monitors/{id}/rules` per
+`POST /v1/channels/{id}/rotate`,
+`POST /v1/channels/{id}/verify/confirm`, and `/v1/monitors/{id}/rules` per
 [flows/alert.md](flows/alert.md) and [openapi.yaml](api/openapi.yaml).
 Webhook channel signing secrets are returned once on create/rotate as
 `signing_secret` (never on list/get); rotating resets the channel to
-`unverified`.
+`unverified`. Email verification completes only through the confirm route.
 
 ## 3. Target surface — events & stats (M2/M3, the ecosystem "D2" contract) **[Proposed]**
 

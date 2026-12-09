@@ -20,7 +20,7 @@ import uuid
 from datetime import UTC, datetime
 
 import bus
-from notifier.channels import LADDER, Sender
+from notifier.channels import LADDER, Outcome, Sender
 
 log = logging.getLogger(__name__)
 
@@ -384,8 +384,18 @@ class Notifier:
             return
         delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:verify:{request_id or msg['requested_at']}"))
         payload = {"version": 1, "event": "channel.verify", "channel": {"id": channel["id"]}, "at": msg["requested_at"]}
-        outcome = await self._sender.deliver(channel, delivery_id, payload, "[Upstat] Verify this alert channel",
-                                             "This is a test from Upstat. If you received it, the channel works.")
+        if channel["kind"] == "email":
+            code = msg.get("code")
+            if not isinstance(code, str) or len(code) != 6 or not code.isdigit():
+                outcome = Outcome(False, 0, "verification code unavailable", retry=False)
+            else:
+                subject = "[Upstat] Verify your alert email"
+                text = f"Your Upstat email verification code is {code}. It expires in 15 minutes."
+                outcome = await self._sender.deliver(channel, delivery_id, payload, subject, text)
+        else:
+            subject = "[Upstat] Verify this alert channel"
+            text = "This is a test from Upstat. If you received it, the channel works."
+            outcome = await self._sender.deliver(channel, delivery_id, payload, subject, text)
         await self._publish(bus.DELIVERY, channel["id"], {
             "id": delivery_id, "org_id": msg["org_id"], "kind": "verify", "channel_id": channel["id"], "sev": "sev2",
             "message": "verification sent" if outcome.delivered else f"verification failed: {outcome.error}"[:1000],
