@@ -5,9 +5,7 @@ import { StatusPageComponentRow } from "@/components/ui/StatusPageComponentRow";
 import { StatusPageHeader } from "@/components/ui/StatusPageHeader";
 import { UptimeCard } from "@/components/ui/UptimeCard";
 import { monitorPillStatus } from "@/controllers/monitors";
-import { fetchPublicStatus } from "@/models/repositories/status-server";
-
-/** ISR window, kept in step with the API's max-age=30 (§6.7). */
+import { loadPublicStatusPage } from "@/controllers/status-server";
 export const revalidate = 30;
 
 /**
@@ -21,7 +19,7 @@ export default async function StatusPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const page = await fetchPublicStatus(slug);
+  const page = await loadPublicStatusPage(slug);
   if (!page) notFound();
 
   const first = page.components[0];
