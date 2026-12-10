@@ -38,8 +38,9 @@ export default defineConfig({
     stdout: "pipe",
     stderr: "pipe",
     timeout: 120_000,
-    env: {
+        env: {
       NEXT_PUBLIC_TEST_MODE: "true",
+      PORT: String(PORT),
     },
   },
 });

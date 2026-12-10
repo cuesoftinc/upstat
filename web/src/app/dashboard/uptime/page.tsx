@@ -9,10 +9,10 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { UptimeCard } from "@/components/ui/UptimeCard";
 import {
-  monitorPillStatus,
   useMonitorsController,
   useUptimeCardsController,
 } from "@/controllers/monitors";
+import { monitorPillStatus } from "@/controllers/monitor-status";
 import { useSyntheticsController } from "@/controllers/synthetics";
 import { ageLabel } from "@/controllers/shell";
 

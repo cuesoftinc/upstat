@@ -4,7 +4,7 @@ import { IncidentHistoryEntry } from "@/components/ui/IncidentHistoryEntry";
 import { StatusPageComponentRow } from "@/components/ui/StatusPageComponentRow";
 import { StatusPageHeader } from "@/components/ui/StatusPageHeader";
 import { UptimeCard } from "@/components/ui/UptimeCard";
-import { monitorPillStatus } from "@/controllers/monitors";
+import { monitorPillStatus } from "@/controllers/monitor-status";
 import { loadPublicStatusPage } from "@/controllers/status-server";
 export const revalidate = 30;
 

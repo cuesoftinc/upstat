@@ -12,9 +12,10 @@ import { TimeseriesPanel } from "@/components/ui/TimeseriesPanel";
 import { UptimeCard } from "@/components/ui/UptimeCard";
 import type { Series } from "@/models";
 import {
-  monitorPillStatus,
+
   useMonitorController,
 } from "@/controllers/monitors";
+import { monitorPillStatus } from "@/controllers/monitor-status";
 import { useIncidentsController } from "@/controllers/incidents";
 import { ReplayPanel } from "../../replay-panel";
 
