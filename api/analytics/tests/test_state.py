@@ -33,3 +33,16 @@ async def test_every_valkey_failure_names_its_error_kind(caplog):
         ("valkey scan failed", "ConnectionError"),
     ]
     assert [getattr(r, "key", None) for r in caplog.records[:2]] == ["monitor", "cooldown"]
+
+
+async def test_a_repeating_valkey_failure_is_warned_once_per_window(caplog):
+    now = [0.0]
+    state = ValkeyState(DownClient(), "upstat:", clock=lambda: now[0])
+    with caplog.at_level(logging.WARNING, logger="state"):
+        for _ in range(5):
+            await state.delete("monitor:m1")
+        assert len(caplog.records) == 1
+        now[0] = 301.0
+        await state.delete("monitor:m1")
+    assert len(caplog.records) == 2
+    assert getattr(caplog.records[1], "suppressed", None) == 4
