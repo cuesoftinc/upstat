@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A Valkey key prefix without a trailing colon now gets one in every service.
 - Analytics warns once per five minutes for a repeating Valkey failure.
 
 ### Added
