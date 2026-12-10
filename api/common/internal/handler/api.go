@@ -28,6 +28,10 @@ type API struct {
 	Limiter Limiter
 }
 
+type channelVerificationInput struct {
+	Code string `json:"code"`
+}
+
 type callerKey struct{}
 
 func callerOf(r *http.Request) *service.Caller {
@@ -339,6 +343,12 @@ func (a *API) Register(mux *http.ServeMux) {
 	write("POST", "/v1/channels/{id}/verify", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
 		out, err := s.VerifyChannel(r.Context(), c, id(r))
 		a.respond(w, r, 200, out, err)
+	})
+	write("POST", "/v1/channels/{id}/verify/confirm", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
+		in, ok := body[channelVerificationInput](w, r)
+		if ok {
+			a.done(w, r, s.ConfirmEmailChannel(r.Context(), c, id(r), in.Code))
+		}
 	})
 	get("/v1/rules", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
 		out, err := s.ListRules(r.Context(), c)

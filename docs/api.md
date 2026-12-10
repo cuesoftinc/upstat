@@ -34,7 +34,8 @@ snake_case codes (`bad_shape`, `not_found`, `internal`).
 ## 2. Target surface — monitors & alerts
 
 The alert surface is HTTP (**U-5: HTTP-only for new surfaces**) —
-`POST /v1/channels`, `/v1/channels/{id}/verify`, `/v1/monitors/{id}/rules`
+`POST /v1/channels`, `/v1/channels/{id}/verify`,
+`POST /v1/channels/{id}/verify/confirm`, and `/v1/monitors/{id}/rules`
 per [flows/alert.md](flows/alert.md) and
 [openapi.yaml](api/openapi.yaml).
 

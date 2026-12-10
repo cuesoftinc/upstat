@@ -45,6 +45,60 @@ func MarkVerifyRequested(ctx context.Context, tx pgx.Tx, id string, now time.Tim
 	return tag.RowsAffected() == 1, err
 }
 
+// StartEmailVerification stores only the code digest. The code is valid for
+// fifteen minutes and the send remains subject to the per-channel resend limit.
+func StartEmailVerification(ctx context.Context, tx pgx.Tx, id, codeHash string, now time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE channels SET verify_requested_at = $2,
+		email_verification_code_hash = $3, email_verification_expires_at = $2 + interval '15 minutes',
+		email_verification_attempts = 0
+		WHERE id = $1 AND kind = 'email'
+		AND (verify_requested_at IS NULL OR verify_requested_at < $2::timestamptz - interval '12 minutes')`, id, now, codeHash)
+	return tag.RowsAffected() == 1, err
+}
+
+// ConfirmEmailChannel serializes confirmations so parallel guesses cannot
+// exceed the attempt budget or consume the same valid code twice.
+func ConfirmEmailChannel(ctx context.Context, tx pgx.Tx, id, codeHash string, now time.Time) (string, error) {
+	var stored string
+	var expires *time.Time
+	var attempts int
+	err := tx.QueryRow(ctx, `SELECT email_verification_code_hash, email_verification_expires_at, email_verification_attempts
+		FROM channels WHERE id = $1 AND kind = 'email' FOR UPDATE`, id).Scan(&stored, &expires, &attempts)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if stored == "" || expires == nil {
+		return "not_requested", nil
+	}
+	if !expires.After(now) {
+		_, err := tx.Exec(ctx, `UPDATE channels SET email_verification_code_hash = '', email_verification_expires_at = NULL
+			WHERE id = $1`, id)
+		return "expired", err
+	}
+	if attempts >= 3 {
+		_, err := tx.Exec(ctx, `UPDATE channels SET email_verification_code_hash = '', email_verification_expires_at = NULL
+			WHERE id = $1`, id)
+		return "attempts_exhausted", err
+	}
+	if stored != codeHash {
+		attempts++
+		if attempts >= 3 {
+			_, err = tx.Exec(ctx, `UPDATE channels SET email_verification_attempts = $2,
+				email_verification_code_hash = '', email_verification_expires_at = NULL WHERE id = $1`, id, attempts)
+			return "attempts_exhausted", err
+		}
+		_, err = tx.Exec(ctx, `UPDATE channels SET email_verification_attempts = $2 WHERE id = $1`, id, attempts)
+		return "invalid", err
+	}
+	_, err = tx.Exec(ctx, `UPDATE channels SET health = 'verified', verified_once = true, failure_note = '',
+		email_verification_code_hash = '', email_verification_expires_at = NULL, email_verification_attempts = 0
+		WHERE id = $1`, id)
+	return "verified", err
+}
+
 // DeleteChannel deletes a channel and detaches it from every rule.
 func DeleteChannel(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := affected(tx.Exec(ctx, `DELETE FROM channels WHERE id = $1`, id)); err != nil {
@@ -65,8 +119,8 @@ func RecordChannelOutcome(ctx context.Context, tx pgx.Tx, id, kind, state, note 
 	}
 	if kind == "verify" {
 		_, err := tx.Exec(ctx, `UPDATE channels SET
-				health = CASE WHEN $2 = 'delivered' THEN 'verified' ELSE health END,
-				verified_once = verified_once OR $2 = 'delivered',
+				health = CASE WHEN kind = 'webhook' AND $2 = 'delivered' THEN 'verified' ELSE health END,
+				verified_once = verified_once OR (kind = 'webhook' AND $2 = 'delivered'),
 				failure_note = CASE WHEN $2 = 'delivered' THEN '' ELSE $3 END
 			WHERE id = $1`, id, state, note)
 		return err
