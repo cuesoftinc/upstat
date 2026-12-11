@@ -40,6 +40,7 @@ export default defineConfig({
     timeout: 120_000,
     env: {
       NEXT_PUBLIC_TEST_MODE: "true",
+      PORT: String(PORT),
     },
   },
 });

@@ -1,64 +1,29 @@
-"use client";
-
-import Link from "next/link";
-import { useParams } from "next/navigation";
+import { notFound } from "next/navigation";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { IncidentHistoryEntry } from "@/components/ui/IncidentHistoryEntry";
-import { Skeleton } from "@/components/ui/Skeleton";
 import { StatusPageComponentRow } from "@/components/ui/StatusPageComponentRow";
 import { StatusPageHeader } from "@/components/ui/StatusPageHeader";
 import { UptimeCard } from "@/components/ui/UptimeCard";
-import { monitorPillStatus } from "@/controllers/monitors";
-import { useStatusPageController } from "@/controllers/status";
+import { monitorPillStatus } from "@/controllers/monitor-status";
+import { loadPublicStatusPage } from "@/controllers/status-server";
+export const revalidate = 30;
 
 /**
- * Public status page (Figma 132:3530) — StatusPageHeader banner, component
- * rows with 90-day strips, past-incident history. Reads live state, so a
- * declared incident reflects here immediately (pages.md B9 linkage).
+ * Public status page (Figma 132:3530) — server-rendered with 30 s ISR so
+ * incident-time traffic is absorbed by the cache. An unknown slug is a real
+ * HTTP 404; an upstream failure falls through to error.tsx.
  */
-export default function StatusPage() {
-  const { slug } = useParams<{ slug: string }>();
-  const { data: page, loading, error } = useStatusPageController(slug);
-
-  if (loading) {
-    return (
-      <main
-        id="main"
-        tabIndex={-1}
-        className="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-6 py-10"
-      >
-        <Skeleton kind="line" className="w-64" />
-        <Skeleton kind="panel-axis" style={{ height: 220 }} />
-      </main>
-    );
-  }
-
-  if (error || !page) {
-    // branded 404 treatment (the app-wide not-found pattern) — public
-    // surface, so the CTA points home, not into the auth-gated dashboard
-    return (
-      <main
-        id="main"
-        tabIndex={-1}
-        className="font-ui flex min-h-screen flex-col items-center justify-center gap-4 bg-bg px-6 text-text"
-      >
-        <p className="font-data text-[13px] text-text-2">404</p>
-        <h1 className="text-[24px] font-semibold">Status page not found</h1>
-        <p className="max-w-[420px] text-center text-[13px] leading-[1.45] text-text-2">
-          No status page exists at this address — the owner may have renamed its
-          slug or unpublished it.
-        </p>
-        <Link
-          href="/"
-          className="rounded-(--radius) bg-brand px-4 py-2 text-[13px] font-medium text-on-brand transition-colors duration-[var(--duration-fast)] hover:bg-brand-deep"
-        >
-          Go to upstat.cuesoft.io
-        </Link>
-      </main>
-    );
-  }
+export default async function StatusPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  const page = await loadPublicStatusPage(slug);
+  if (!page) notFound();
 
   const first = page.components[0];
+  // ...the existing return (...) block, unchanged
 
   return (
     <main
