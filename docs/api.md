@@ -34,9 +34,12 @@ snake_case codes (`bad_shape`, `not_found`, `internal`).
 ## 2. Target surface — monitors & alerts
 
 The alert surface is HTTP (**U-5: HTTP-only for new surfaces**) —
-`POST /v1/channels`, `/v1/channels/{id}/verify`, `/v1/monitors/{id}/rules`
-per [flows/alert.md](flows/alert.md) and
-[openapi.yaml](api/openapi.yaml).
+`POST /v1/channels`, `/v1/channels/{id}/verify`,
+`POST /v1/channels/{id}/rotate`, `/v1/monitors/{id}/rules` per
+[flows/alert.md](flows/alert.md) and [openapi.yaml](api/openapi.yaml).
+Webhook channel signing secrets are returned once on create/rotate as
+`signing_secret` (never on list/get); rotating resets the channel to
+`unverified`.
 
 ## 3. Target surface — events & stats (M2/M3, the ecosystem "D2" contract) **[Proposed]**
 

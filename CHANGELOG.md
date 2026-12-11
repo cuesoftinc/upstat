@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Daily prune job for expired telemetry and check history.
 
 - Monitor CRUD, recent checks and status page endpoints on api-common.
+- Webhook alert channels return a one-time `signing_secret` on create and support `POST /v1/channels/{id}/rotate` (admin-only) to replace the secret and reset verification.
 - `POST /internal/jobs/run-checks` on api/common, guarded by scheduler OIDC token.
 - `WORKER_ENABLED` flag to turn off the in-process monitor loop.
 - Staging estate documented: Cloud Run, Cloud Scheduler, Valkey and the `stg` secrets config.

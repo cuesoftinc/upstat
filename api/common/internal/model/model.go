@@ -78,6 +78,9 @@ type Channel struct {
 	FailureNote string    `json:"failure_note,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 
+	// SigningSecret is the webhook signing secret, present only on create and rotate.
+	SigningSecret string `json:"signing_secret,omitempty"`
+
 	OrgID  string `json:"-"`
 	Secret string `json:"-"`
 }
