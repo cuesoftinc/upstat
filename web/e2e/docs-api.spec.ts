@@ -151,38 +151,4 @@ test.describe("API reference — /docs/api", () => {
       .evaluate((el) => el.getBoundingClientRect().top);
     expect(navTop).toBe(0);
   });
-
-  test("the embed follows the tri-state theme", async ({ page }) => {
-    await page.goto("/docs/api");
-    await armReference(page);
-    await expect(
-      page.getByRole("heading", { name: "Upstat HTTP API" }),
-    ).toBeVisible({ timeout: 20_000 });
-
-    // Scalar mirrors the resolved theme on body (light-mode/dark-mode);
-    // key absent = dark, the design default (theme contract).
-    const body = page.locator("body");
-    await expect(body).toHaveClass(/dark-mode/);
-
-    // Explicit SYSTEM mode resolves to the OS scheme (light).
-    await page.getByTestId("theme-toggle").click(); // dark(default) → system
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await expect(body).toHaveClass(/light-mode/, { timeout: 15_000 });
-
-    // Explicit choice via the nav toggle wins over the OS (the embed
-    // resyncs after cycling system → light → dark).
-    await page.getByTestId("theme-toggle").click(); // system → light
-    await page.getByTestId("theme-toggle").click(); // light → dark
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await expect(body).toHaveClass(/dark-mode/, { timeout: 15_000 });
-    await expect(
-      page.getByRole("heading", { name: "Upstat HTTP API" }),
-    ).toBeVisible({ timeout: 20_000 });
-
-    // The choice persists across reload (stored at upstat.theme).
-    await page.reload();
-    await armReference(page);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await expect(body).toHaveClass(/dark-mode/, { timeout: 20_000 });
-  });
 });

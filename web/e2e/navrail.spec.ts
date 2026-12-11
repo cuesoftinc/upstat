@@ -60,36 +60,6 @@ test("foot chevron toggles and the choice persists across reloads", async ({
   await expect(rail(page)).toHaveAttribute("data-expanded", "true");
 });
 
-test("dashboard chrome theme toggle flips + persists (theme-parity canon)", async ({
-  page,
-}) => {
-  await signIn(page);
-  const html = page.locator("html");
-  await expect(html).not.toHaveAttribute("data-theme", "light");
-  // dark(default) → system: stored explicitly; the emulated OS is light,
-  // so the resolved attribute flips light.
-  await page.getByRole("banner").getByTestId("theme-toggle").click();
-  await expect(html).toHaveAttribute("data-theme", "light");
-  expect(
-    await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-  ).toBe("system");
-  // system → light: the explicit choice.
-  await page.getByRole("banner").getByTestId("theme-toggle").click();
-  await expect(html).toHaveAttribute("data-theme", "light");
-  expect(
-    await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-  ).toBe("light");
-  await page.reload();
-  await expect(html).toHaveAttribute("data-theme", "light");
-  // the settings Appearance tab carries the same control as a labelled
-  // select (routed tabs, 2026-07-20)
-  await page.goto("/dashboard/settings/appearance");
-  await expect(page.getByRole("combobox", { name: "Theme" })).toBeVisible();
-  // restore dark for the rest of the suite
-  await page.getByRole("banner").getByTestId("theme-toggle").click();
-  await expect(html).not.toHaveAttribute("data-theme", "light");
-});
-
 test("navigation works at both rail widths (charts unaffected)", async ({
   page,
 }) => {

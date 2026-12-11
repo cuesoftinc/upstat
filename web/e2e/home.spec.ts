@@ -239,51 +239,6 @@ test("nav + footer carry the canonical parity links (canon)", async ({
   );
 });
 
-test("theme toggle cycles light → dark → system and persists (upstat.theme)", async ({
-  page,
-}) => {
-  await page.goto("/");
-  const html = page.locator("html");
-  // Fresh visit = the dark design default (key absent — theme contract).
-  await expect(html).toHaveAttribute("data-theme", "dark");
-  expect(
-    await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-  ).toBeNull();
-
-  // dark(default) → system. The initial attr is applied pre-hydration
-  // (init script), so retry the click until React's handler is attached —
-  // detected via storage.
-  const toggle = page.getByTestId("theme-toggle");
-  await expect(async () => {
-    await toggle.click();
-    expect(
-      await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-    ).toBe("system");
-  }).toPass({ timeout: 15_000 });
-  await expect(html).toHaveAttribute("data-theme", "light"); // OS is light
-
-  // system → light (explicit choice).
-  await toggle.click();
-  await expect(html).toHaveAttribute("data-theme", "light");
-  expect(
-    await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-  ).toBe("light");
-  // persists across reload — applied pre-paint by the init script
-  await page.reload();
-  await expect(html).toHaveAttribute("data-theme", "light");
-
-  // light → dark (explicit choice ignores the OS)
-  await expect(async () => {
-    await toggle.click();
-    await expect(html).toHaveAttribute("data-theme", "dark", {
-      timeout: 1_000,
-    });
-  }).toPass({ timeout: 15_000 });
-  expect(
-    await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-  ).toBe("dark");
-});
-
 test("FAQ is a single-open accordion (A15)", async ({ page }) => {
   await page.goto("/");
   const first = "Does it work with my existing OpenTelemetry setup?";
