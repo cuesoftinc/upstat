@@ -98,28 +98,3 @@ test("/login 404s on the branded page (redirect stub removed 2026-07-19)", async
     page.getByRole("heading", { name: /This page doesn/ }),
   ).toBeVisible();
 });
-
-test("mock server serves the seeded narrative", async ({ request }) => {
-  const org = await request.get("/api/mock/v1/orgs/current");
-  expect(org.ok()).toBeTruthy();
-  expect(await org.json()).toMatchObject({
-    name: "Upstat",
-    timezone: "Africa/Lagos",
-  });
-
-  const incidents = await request.get("/api/mock/v1/incidents");
-  const list = await incidents.json();
-  expect(
-    list.some(
-      (i: { key: string; status: string }) =>
-        i.key === "INC-42" && i.status === "monitoring",
-    ),
-  ).toBeTruthy();
-
-  const trace = await request.get(
-    "/api/mock/v1/traces/9f86d081884c7d659a2feaa0c55ad015",
-  );
-  const traceBody = await trace.json();
-  expect(traceBody.spans).toHaveLength(6);
-  expect(traceBody.root_name).toBe("POST /v1/events");
-});

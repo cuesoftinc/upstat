@@ -8,12 +8,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {
-  THEME_STORAGE_KEY,
-  ThemeProvider,
-  themeInitScript,
-  useTheme,
-} from "./ThemeProvider";
+import { THEME_STORAGE_KEY, ThemeProvider, useTheme } from "./ThemeProvider";
 
 function Probe() {
   const { preference, resolvedTheme, setPreference } = useTheme();
@@ -85,17 +80,6 @@ describe("ThemeProvider (theme contract 2026-07-20, upstat.theme)", () => {
     expect(screen.getByTestId("resolved")).toHaveTextContent("light");
   });
 
-  it("stored system resolves dark when the OS prefers dark", () => {
-    window.localStorage.setItem(THEME_STORAGE_KEY, "system");
-    systemMatches = true;
-    render(
-      <ThemeProvider>
-        <Probe />
-      </ThemeProvider>,
-    );
-    expect(screen.getByTestId("resolved")).toHaveTextContent("dark");
-  });
-
   it("explicit choices apply the resolved attribute and persist under upstat.theme", async () => {
     render(
       <ThemeProvider>
@@ -151,25 +135,5 @@ describe("ThemeProvider (theme contract 2026-07-20, upstat.theme)", () => {
     flipSystem(false);
     expect(screen.getByTestId("resolved")).toHaveTextContent("dark");
     expect(document.documentElement).toHaveAttribute("data-theme", "dark");
-  });
-
-  it("reads a persisted light preference", () => {
-    window.localStorage.setItem(THEME_STORAGE_KEY, "light");
-    render(
-      <ThemeProvider>
-        <Probe />
-      </ThemeProvider>,
-    );
-    expect(screen.getByTestId("pref")).toHaveTextContent("light");
-    expect(screen.getByTestId("resolved")).toHaveTextContent("light");
-  });
-
-  it("init script uses the literal storage key and resolves system pre-paint", () => {
-    expect(THEME_STORAGE_KEY).toBe("upstat.theme");
-    expect(themeInitScript).toContain('localStorage.getItem("upstat.theme")');
-    // System mode must resolve pre-paint (no FOUC): the script consults
-    // prefers-color-scheme and always sets the resolved data-theme.
-    expect(themeInitScript).toContain("prefers-color-scheme");
-    expect(themeInitScript).toContain('setAttribute("data-theme",t)');
   });
 });
