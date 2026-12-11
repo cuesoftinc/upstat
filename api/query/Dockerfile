@@ -2,14 +2,14 @@
 # api/common/pkg through `replace ../common`:
 #   docker build -f api/query/Dockerfile api
 # ---- build stage ----
-FROM golang:1.26-alpine AS builder
+FROM mirror.gcr.io/library/golang:1.26-alpine AS builder
 WORKDIR /src
 COPY common ./common
 COPY query ./query
 RUN cd query && go mod download && cd /src/query && CGO_ENABLED=0 go build -o /app ./cmd/server
 
 # ---- runtime stage ----
-FROM alpine:3.20
+FROM mirror.gcr.io/library/alpine:3.20
 RUN apk add --no-cache ca-certificates && adduser -D -u 10001 appuser
 COPY --from=builder /app /app/app
 USER appuser
