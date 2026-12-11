@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/Button";
 import { CodeSnippet } from "@/components/ui/CodeSnippet";
 import { Input } from "@/components/ui/Input";
 import { useRumPropertyController } from "@/controllers/rum";
+import { usePermissions } from "@/controllers/permissions";
+import { GatedButton } from "@/components/ui/GatedButton";
 
 /**
  * B6 property create (Figma 175:6188) — site/domain → property-key
@@ -13,6 +15,7 @@ import { useRumPropertyController } from "@/controllers/rum";
  * pageview (keys are managed on the B12 settings Keys & properties tab).
  */
 export default function RumNewPropertyPage() {
+  const perms = usePermissions();
   const ctrl = useRumPropertyController();
   const [domain, setDomain] = useState("");
 
@@ -60,19 +63,23 @@ export default function RumNewPropertyPage() {
                 {ctrl.error}
               </p>
             )}
-            <Button
+            <GatedButton
+              denied={perms.denied("key.create")}
               type="submit"
               disabled={ctrl.creating || !domain.trim()}
               data-testid="create-property"
             >
               {ctrl.creating ? "Creating…" : "Create property"}
-            </Button>
+            </GatedButton>
           </form>
         ) : (
           <div className="flex flex-col gap-5">
             <div>
               <h3 className="mb-2 text-[13px] text-text-2">Property key</h3>
-              <APIKeyRow apiKey={ctrl.created} />
+              <APIKeyRow
+                revokeDenied={perms.denied("key.revoke")}
+                apiKey={ctrl.created}
+              />
             </div>
 
             <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">

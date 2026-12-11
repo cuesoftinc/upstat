@@ -11,6 +11,8 @@ import type { StatusPageConfig } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
 import { useStatusPageBuilderController } from "@/controllers/status";
 import { nextComponentId } from "./ids";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /**
  * B7 status-page builder (Figma "B7 — Status page builder", 331:12857) —
@@ -20,6 +22,7 @@ import { nextComponentId } from "./ids";
  * the existing /status/{slug} construction.
  */
 export default function StatusPageBuilderPage() {
+  const perms = usePermissions();
   const { config, save } = useStatusPageBuilderController();
   const monitors = useMonitorsController();
   const [draft, setDraft] = useState<StatusPageConfig | null>(null);
@@ -77,14 +80,15 @@ export default function StatusPageBuilderPage() {
             Saved
           </span>
         )}
-        <Button
+        <GatedButton
+          denied={perms.denied("statusPage.save")}
           className="ml-auto"
           onClick={() => void persist()}
           disabled={!dirty}
           data-testid="save-status-page"
         >
           Save changes
-        </Button>
+        </GatedButton>
       </header>
 
       <section aria-labelledby="branding-heading" className="flex flex-col">

@@ -23,6 +23,8 @@ export interface WidgetShellProps {
   onEdit?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
+  /** Why this role cannot edit, duplicate or delete; disables those menu items. */
+  editDenied?: string | null;
   children: ReactNode;
   className?: string;
 }
@@ -40,6 +42,7 @@ export function WidgetShell({
   onEdit,
   onDuplicate,
   onDelete,
+  editDenied,
   children,
   className,
 }: WidgetShellProps) {
@@ -124,12 +127,19 @@ export function WidgetShell({
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={Boolean(editDenied) && label !== "Fullscreen"}
+                      title={
+                        label !== "Fullscreen" && editDenied
+                          ? editDenied
+                          : undefined
+                      }
                       onClick={() => {
                         setMenuOpen(false);
                         action?.();
                       }}
                       className={clsx(
                         "flex w-full items-center gap-2 px-2 py-1.5 text-left text-[13px]",
+                        "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent",
                         "transition-colors duration-[var(--duration-fast)] hover:bg-bg",
                         destructive ? "text-crit" : "text-text",
                       )}

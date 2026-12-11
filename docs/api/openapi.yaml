@@ -196,7 +196,7 @@ components:
             message: { type: string }
             details: { type: object, additionalProperties: true }
     Organization: {"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"timezone":{"type":"string"},"created_at":{"type":"string","format":"date-time"}}}
-    OrganizationCreate: {"type":"object","required":["name","timezone"],"properties":{"name":{"type":"string"},"timezone":{"type":"string"}}}
+    OrganizationCreate: {"type":"object","required":["name","timezone"],"properties":{"name":{"type":"string"},"role":{"type":"string","enum":["viewer","member","admin","owner"],"description":"Caller's role in this org; present on GET /v1/orgs/current"},"timezone":{"type":"string"}}}
     Onboarding: {"type":"object","properties":{"org_created":{"type":"boolean"},"has_data":{"type":"boolean"},"ingest_key":{"type":"string","description":"Omitted when the organization has no ingest key"}}}
     Member: {"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"email":{"type":"string"},"role":{"type":"string"},"status":{"type":"string"}}}
     MemberCreate: {"type":"object","required":["email"],"properties":{"email":{"type":"string"},"role":{"type":"string"}}}
