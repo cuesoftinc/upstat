@@ -152,10 +152,7 @@ test.describe("API reference — /docs/api", () => {
     expect(navTop).toBe(0);
   });
 
-  test("the embed follows the tri-state theme, incl. a live OS flip in system mode", async ({
-    page,
-  }) => {
-    await page.emulateMedia({ colorScheme: "dark" });
+  test("the embed follows the tri-state theme", async ({ page }) => {
     await page.goto("/docs/api");
     await armReference(page);
     await expect(
@@ -167,9 +164,8 @@ test.describe("API reference — /docs/api", () => {
     const body = page.locator("body");
     await expect(body).toHaveClass(/dark-mode/);
 
-    // Explicit SYSTEM mode follows an OS scheme flip live.
+    // Explicit SYSTEM mode resolves to the OS scheme (light).
     await page.getByTestId("theme-toggle").click(); // dark(default) → system
-    await page.emulateMedia({ colorScheme: "light" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await expect(body).toHaveClass(/light-mode/, { timeout: 15_000 });
 

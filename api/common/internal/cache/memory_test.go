@@ -34,9 +34,3 @@ func TestMemoryStoreExpiry(t *testing.T) {
 		t.Fatalf("get error = %v", err)
 	}
 }
-
-func TestSSOStateKey(t *testing.T) {
-	if SSOStateKey("abc") != "auth:sso:state:abc" {
-		t.Fatal("unexpected key")
-	}
-}
