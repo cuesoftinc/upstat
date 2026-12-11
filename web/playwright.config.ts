@@ -24,6 +24,16 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     trace: "on-first-retry",
+    // The app's default theme is dark (key absent); the suite runs light.
+    storageState: {
+      cookies: [],
+      origins: [
+        {
+          origin: `http://127.0.0.1:${PORT}`,
+          localStorage: [{ name: "upstat.theme", value: "light" }],
+        },
+      ],
+    },
   },
   projects: [
     {
