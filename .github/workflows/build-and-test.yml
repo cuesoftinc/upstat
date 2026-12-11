@@ -75,7 +75,7 @@ jobs:
       # The integration tests create a non-superuser role and database
       # here, so row-level security is enforced as in production.
       postgres:
-        image: postgres:18-alpine
+        image: mirror.gcr.io/library/postgres:18-alpine
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -86,14 +86,14 @@ jobs:
           --health-timeout 3s
           --health-retries 20
       clickhouse:
-        image: clickhouse/clickhouse-server:25.8
+        image: mirror.gcr.io/clickhouse/clickhouse-server:25.8
         env:
           CLICKHOUSE_PASSWORD: clickhouse
           CLICKHOUSE_DB: upstat
         ports:
           - 8123:8123
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports:
           - 6379:6379
         options: >-
@@ -102,7 +102,7 @@ jobs:
           --health-timeout 3s
           --health-retries 20
       kafka:
-        image: apache/kafka:4.0.0
+        image: mirror.gcr.io/apache/kafka:4.0.0
         env:
           KAFKA_NODE_ID: 1
           KAFKA_PROCESS_ROLES: broker,controller
@@ -155,7 +155,7 @@ jobs:
         working-directory: api/query
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:25.8
+        image: mirror.gcr.io/clickhouse/clickhouse-server:25.8
         env:
           CLICKHOUSE_PASSWORD: clickhouse
         ports:

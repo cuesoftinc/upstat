@@ -104,6 +104,7 @@ jobs:
     if: needs.changes.outputs.build != '[]'
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.build) }}
     steps:
