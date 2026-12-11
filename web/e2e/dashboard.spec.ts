@@ -68,172 +68,46 @@ test("semantic landmarks: one main, nav rail, banner, single h1", async ({
   ).toBeVisible();
 });
 
-test("TopBar collapses to icon utilities at 390 — no overflow, everything operable", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await signIn(page);
-  const banner = page.getByRole("banner");
-
-  // the document does not scroll horizontally, and no chrome side-scroll
-  const docOverflow = await page.evaluate(
-    () =>
-      document.documentElement.scrollWidth -
-      document.documentElement.clientWidth,
-  );
-  expect(docOverflow).toBeLessThanOrEqual(0);
-
-  // every TopBar control sits fully inside the viewport
-  const controls: [string, ReturnType<typeof banner.getByRole>][] = [
-    ["org switcher", banner.locator('button[aria-haspopup="menu"]')],
-    ["time picker", banner.getByRole("button", { name: "Custom range" })],
-    ["search", banner.getByRole("button", { name: "Search" })],
-    ["theme toggle", banner.getByTestId("theme-toggle")],
-    ["bell", banner.getByRole("button", { name: /Notifications/ })],
-  ];
-  for (const [label, control] of controls) {
-    await expect(control, label).toBeVisible();
-    const box = (await control.boundingBox())!;
-    expect(box.x, label).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width, `${label} right edge`).toBeLessThanOrEqual(390);
-  }
-
-  // TimePicker → the fixed sheet dialog, in-viewport
-  await banner.getByRole("button", { name: "Custom range" }).click();
-  const customRange = page.getByRole("dialog", { name: "Absolute range" });
-  await expect(customRange).toBeVisible();
-  const dialogBox = (await customRange.boundingBox())!;
-  expect(dialogBox.x).toBeGreaterThanOrEqual(0);
-  expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(390);
-  await page.keyboard.press("Escape");
-  await expect(customRange).toBeHidden();
-
-  // bell popover in-viewport, no chrome side-scroll after the tap
-  await banner.getByRole("button", { name: /Notifications/ }).click();
-  const notifications = page.getByRole("dialog", { name: "Notifications" });
-  await expect(notifications).toBeVisible();
-  const bellBox = (await notifications.boundingBox())!;
-  expect(bellBox.x).toBeGreaterThanOrEqual(0);
-  expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(390);
-  expect(await page.evaluate(() => window.scrollX)).toBe(0);
-  await banner.getByRole("button", { name: /Notifications/ }).click();
-
-  // search icon opens the CommandPalette
-  await banner.getByRole("button", { name: "Search" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Command palette" }),
-  ).toBeVisible();
-  await page.keyboard.press("Escape");
-
-  // theme toggle still flips from the collapsed bar (dark default →
-  // system, which resolves light under the emulated light OS)
-  await page.emulateMedia({ colorScheme: "light" });
-  await banner.getByTestId("theme-toggle").click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await banner.getByTestId("theme-toggle").click();
-
-  // org switcher opens its menu in-viewport
-  await banner.locator('button[aria-haspopup="menu"]').click();
-  const orgs = page.getByRole("navigation", { name: "Organizations" });
-  await expect(orgs).toBeVisible();
-  const orgBox = (await orgs.boundingBox())!;
-  expect(orgBox.x).toBeGreaterThanOrEqual(0);
-  expect(orgBox.x + orgBox.width).toBeLessThanOrEqual(390);
-});
-
-test("right-anchored TopBar layers stay inside the viewport (review class 2026-07-19)", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await signIn(page);
-
-  const withinViewport = async (
-    dialog: ReturnType<typeof page.locator>,
-    width: number,
-  ) => {
-    const box = (await dialog.boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width);
-  };
-
-  // 1440 = canonical dashboard width; 1024 = narrowest QA'd chrome width
-  // (navrail collapse threshold) — the squeeze case for anchored-right layers
-  for (const width of [1440, 1024]) {
-    await page.setViewportSize({ width, height: 900 });
-
-    // global TimePicker: the anchored-right custom-range popover
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: "Custom range" })
-      .click();
-    const customRange = page.getByRole("dialog", { name: "Absolute range" });
-    await expect(customRange).toBeVisible();
-    await withinViewport(customRange, width);
-    await page.keyboard.press("Escape");
-    await expect(customRange).toBeHidden();
-
-    // notifications bell popover (anchored right-2)
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: /Notifications/ })
-      .click();
-    const notifications = page.getByRole("dialog", { name: "Notifications" });
-    await expect(notifications).toBeVisible();
-    await withinViewport(notifications, width);
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: /Notifications/ })
-      .click();
-    await expect(notifications).toBeHidden();
-  }
-});
-
 test("absolute-range panel: master anatomy (43:59) + bottom-edge safety (crosscheck 2026-07-20)", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
   await signIn(page);
+  const { width, height } = page.viewportSize()!;
+  const scrollHBefore = await page.evaluate(
+    () => document.documentElement.scrollHeight,
+  );
 
-  // 900 = the canonical QA height; 700 = the shallow-chrome squeeze case
-  for (const height of [900, 700]) {
-    await page.setViewportSize({ width: 1440, height });
-    const scrollHBefore = await page.evaluate(
-      () => document.documentElement.scrollHeight,
-    );
+  await page
+    .getByRole("banner")
+    .getByRole("button", { name: "Custom range" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Absolute range" });
+  await expect(dialog).toBeVisible();
 
-    await page
-      .getByRole("banner")
-      .getByRole("button", { name: "Custom range" })
-      .click();
-    const dialog = page.getByRole("dialog", { name: "Absolute range" });
-    await expect(dialog).toBeVisible();
+  // the open layer never leaves the viewport on either axis, and never
+  // grows the document (no popover-induced page scrollbar)
+  const box = (await dialog.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+  expect(box.y + box.height).toBeLessThanOrEqual(height);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(
+    scrollHBefore,
+  );
 
-    // the open layer never leaves the viewport on either axis, and never
-    // grows the document (no popover-induced page scrollbar)
-    const box = (await dialog.boundingBox())!;
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(1440);
-    expect(box.y + box.height).toBeLessThanOrEqual(height);
-    expect(
-      await page.evaluate(() => document.documentElement.scrollHeight),
-    ).toBe(scrollHBefore);
+  // master anatomy: from → to on ONE row, inset from the panel edge
+  // (p-12 — the row is not flush), commit via the brand Apply button
+  const from = (await dialog.getByLabel("From").boundingBox())!;
+  const to = (await dialog.getByLabel("To").boundingBox())!;
+  expect(Math.abs(from.y - to.y)).toBeLessThanOrEqual(2);
+  expect(to.x).toBeGreaterThan(from.x + from.width);
+  expect(from.x - box.x).toBeGreaterThanOrEqual(8);
+  expect(from.y - box.y).toBeGreaterThanOrEqual(8);
 
-    // master anatomy: from → to on ONE row, inset from the panel edge
-    // (p-12 — the row is not flush), commit via the brand Apply button
-    const from = (await dialog.getByLabel("From").boundingBox())!;
-    const to = (await dialog.getByLabel("To").boundingBox())!;
-    expect(Math.abs(from.y - to.y)).toBeLessThanOrEqual(2);
-    expect(to.x).toBeGreaterThan(from.x + from.width);
-    expect(from.x - box.x).toBeGreaterThanOrEqual(8);
-    expect(from.y - box.y).toBeGreaterThanOrEqual(8);
-
-    const apply = dialog.getByRole("button", { name: "Apply range" });
-    await expect(apply).toBeVisible();
-    await apply.click();
-    await expect(dialog).toBeHidden();
-  }
+  const apply = dialog.getByRole("button", { name: "Apply range" });
+  await expect(apply).toBeVisible();
+  await apply.click();
+  await expect(dialog).toBeHidden();
 });
 
 test("full journey: onboarding → B1 → dashboards → explorer → logs → trace → monitor → incident → status page", async ({

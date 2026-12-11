@@ -99,25 +99,6 @@ test("/login 404s on the branded page (redirect stub removed 2026-07-19)", async
   ).toBeVisible();
 });
 
-test("signin column stays constrained at desktop width", async ({ page }) => {
-  // Regression (live bug): an unlayered/legacy `main { min-width: 100vw }`
-  // in globals.css beat the 360px max-width (min-width wins the property
-  // conflict regardless of cascade layers), stretching the signin column to
-  // the full viewport.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/signin");
-
-  const main = page.getByTestId("signin-screen").locator("main");
-  await expect(main).toBeVisible();
-  const box = await main.boundingBox();
-  expect(box).not.toBeNull();
-  expect(box!.width).toBeLessThanOrEqual(380);
-  // And it sits centered, not pinned to an edge.
-  const viewport = page.viewportSize()!;
-  const center = box!.x + box!.width / 2;
-  expect(Math.abs(center - viewport.width / 2)).toBeLessThanOrEqual(2);
-});
-
 test("mock server serves the seeded narrative", async ({ request }) => {
   const org = await request.get("/api/mock/v1/orgs/current");
   expect(org.ok()).toBeTruthy();

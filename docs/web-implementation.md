@@ -103,8 +103,7 @@ fixes found in the closing QA loop against the Stage-5 Figma frame: the
 MarketingNav bolt brand mark, TimeseriesPanel's two-line stacked header, the
 status-embed banner timestamp + inline component rows, the timeline-variant
 IncidentHistoryEntry, the use-case quad panels' query chips, and a 375w
-pre-overflow fix with a strengthened e2e overflow guard (checks `html` and
-`body`, not `body` alone). The analytics tracker stays hermetic in
+pre-overflow fix. The analytics tracker stays hermetic in
 TEST_MODE — no events fire under Playwright/CI (api.md §3.4). The public
 status page embed is composed from the StatusPageHeader +
 StatusPageComponentRow set (§6), not a bespoke embed. Section components are
@@ -164,8 +163,8 @@ deterministic (server renders collapsed). NavRailItem gains an `expanded`
 prop (default false — existing call sites untouched); active items carry
 the brand accent bar + brand icon in both states. Content reflows via
 flex (`<main>` is `flex-1`); every pillar screen verified at both rail
-widths, `e2e/navrail.spec.ts` covers toggle + persistence + viewport
-defaults.
+widths, `e2e/navrail.spec.ts` covers toggle + persistence + the
+expanded default.
 
 **Nav/footer parity + theme toggle as-built (2026-07-19,
 "Marketing nav, footer & theme parity canon").** MarketingNav carries the
@@ -211,10 +210,7 @@ to its calendar icon-button and its absolute-range dialog becomes a fixed
 full-width sheet under the bar (viewport-bounded by construction), search
 collapses to an icon button (same CommandPalette trigger; `/` still
 works), ThemeToggle and the bell stay as icons. Floating layers keep the
-collision clamps from the 2026-07-19 sweep. Playwright (390): no
-horizontal document scroll, every TopBar control visible/operable
-in-viewport, TimePicker sheet + bell popover + org menu bounding boxes
-inside the viewport. Desktop (md+) is untouched.
+collision clamps from the 2026-07-19 sweep. Desktop (md+) is untouched.
 
 **Mobile content as-built (2026-07-19).** Beyond the TopBar, every pillar
 screen's CONTENT fits the 390 viewport (768 sanity-checked): explorer
@@ -233,12 +229,6 @@ intrinsic-sizing traps are codified from this pass: percentage
 explicit `grid-cols-1` / `minmax(0,…)` tracks and flex items `min-w-0`
 for truncation to actually bound a track), and the UA default
 `min-inline-size: min-content` on `<fieldset>` requires `min-w-0`.
-`e2e/mobile-responsive.spec.ts` sweeps every §4 route at 390 plus a
-768 pass, asserting the document never
-side-scrolls, `<main>` never pans, and any element wider than the
-viewport sits inside a horizontal-scroll container, and covers the
-span-drawer sheet, stacked widget grid + widget editor, and log-line
-expansion at 390.
 
 Marketing surfaces in the same pass (user-ratified, 2026-07-19): below
 `md` the MarketingNav bar keeps the **Try Cloud** CTA (compact size)
@@ -303,12 +293,10 @@ band), Platform → `/#pillars`. Adjudicated Figma-parity restyles landed
 with the design-side updates: FAQItem → product radius + 4px-grid padding;
 StatusPill → 4px-grid padding. **Expanded-rail reflow ([Specified
 2026-07-19] + mobile clarification)**: with the 240px rail, every
-dashboard route reflows cleanly at 1280/1440 (e2e sweep asserts no
-document side-scroll and no element outside a scroll container at 1280,
-rail expanded); below `md` rail expansion renders as a 240px
+dashboard route reflows cleanly at 1280/1440; below `md` rail expansion renders as a 240px
 **overlay drawer** over a scrim — content keeps full width, the persisted
 desktop state does not apply (mobile boots collapsed), scrim/Escape/item
-selection dismiss (`e2e/navrail.spec.ts`).
+selection dismiss.
 
 **Code-quality pass as-built (2026-07-19).** The documented dead-dependency
 prune landed: `styled-components` (+ its `next.config.ts` compiler flag),
@@ -337,7 +325,7 @@ construction (`MARKETING_PILLARS` + `pillarAccent` + Figma short labels),
 rows deep-linking `/#pillar-n` (PillarCard grew an anchor `id` +
 `scroll-mt`); hover opens with a 150ms close grace bridging the 8px gap,
 chevron click toggles, Escape closes restoring trigger focus, focus-out
-closes; the mobile panel keeps the plain link (`e2e/home.spec.ts`).
+closes; the mobile panel keeps the plain link.
 (2) **§5 colorblind mode** — `web/src/design/ColorVisionProvider.tsx`
 mirrors the ThemeProvider contract (localStorage `upstat.colorvision`,
 `data-colorvision` on `<html>`, pre-paint init script; safe without a
@@ -593,14 +581,13 @@ visible in both tab states, so switching never shifts layout. The
 `COMPOSE_OUTPUT` seed lines retire with the `pre` they decorated. Unit:
 `CodeSnippet.test.tsx` (tabsLabel, prompt payload, per-tab copy, roving
 focus, copied-morph reset); e2e: `home.spec.ts` pins helm-tab copy → the
-clipboard payload, caption persistence and the 1440/390 container fit.
+clipboard payload and caption persistence.
 
 **A11y blockers as-built (2026-07-21 audit).** Three contracts hardened:
 
 - **Pinch-zoom stays available.** The root `viewport` export carries no
   `maximumScale` (the audit's 18/18-route axe `meta-viewport` blocker;
-  siblings' viewport export is the common pattern). Locked in
-  `mobile-responsive.spec.ts`.
+  siblings' viewport export is the common pattern).
 - **Rail items are real links.** `NavRailItem` renders a next/link `<a>`
   when given `href`; `NavRail` takes `hrefFor` (pillar key → route — the
   shell passes `PILLAR_ROUTES`) so middle-click/new-tab and AT link
@@ -682,8 +669,7 @@ its aria-label announces the active mode. The B12 Appearance section's
 Select is three-way (System / Dark (default) / Light) over the same
 `setPreference`. The Scalar embed follows `resolvedTheme` (X-2 note,
 §2). Unit tests pin the storage convention, live system tracking and the
-cycle order; e2e pins the cycle, an emulated OS flip in system mode and
-reload persistence.
+cycle order; e2e pins the cycle and reload persistence.
 
 | Group          | Token names (as built in `tokens.css`)                                                                                                                                                                                                                                                                                             |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

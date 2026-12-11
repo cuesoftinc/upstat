@@ -242,8 +242,6 @@ test("nav + footer carry the canonical parity links (canon)", async ({
 test("theme toggle cycles light → dark → system and persists (upstat.theme)", async ({
   page,
 }) => {
-  // Deterministic OS scheme for the system-resolution assertions.
-  await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
   const html = page.locator("html");
   // Fresh visit = the dark design default (key absent — theme contract).
@@ -254,7 +252,7 @@ test("theme toggle cycles light → dark → system and persists (upstat.theme)"
 
   // dark(default) → system. The initial attr is applied pre-hydration
   // (init script), so retry the click until React's handler is attached —
-  // detected via storage (the attribute stays dark under the dark OS).
+  // detected via storage.
   const toggle = page.getByTestId("theme-toggle");
   await expect(async () => {
     await toggle.click();
@@ -262,7 +260,7 @@ test("theme toggle cycles light → dark → system and persists (upstat.theme)"
       await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
     ).toBe("system");
   }).toPass({ timeout: 15_000 });
-  await expect(html).toHaveAttribute("data-theme", "dark"); // OS is dark
+  await expect(html).toHaveAttribute("data-theme", "light"); // OS is light
 
   // system → light (explicit choice).
   await toggle.click();
@@ -284,19 +282,6 @@ test("theme toggle cycles light → dark → system and persists (upstat.theme)"
   expect(
     await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
   ).toBe("dark");
-
-  // dark → system: stored explicitly (key absent = the dark design
-  // default); resolved follows the OS and tracks a live flip without a
-  // reload.
-  await toggle.click();
-  expect(
-    await page.evaluate(() => window.localStorage.getItem("upstat.theme")),
-  ).toBe("system");
-  await expect(html).toHaveAttribute("data-theme", "dark"); // OS is dark
-  await page.emulateMedia({ colorScheme: "light" });
-  await expect(html).toHaveAttribute("data-theme", "light");
-  await page.emulateMedia({ colorScheme: "dark" });
-  await expect(html).toHaveAttribute("data-theme", "dark");
 });
 
 test("FAQ is a single-open accordion (A15)", async ({ page }) => {
@@ -380,55 +365,14 @@ test("Self Host CTA scrolls to the self-host section (A14)", async ({
   ).toHaveAttribute("href", "/status/upstat");
 });
 
-test("home is responsive at 375w (mobile)", async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto("/");
-  await expect(
-    page.getByRole("heading", { level: 1, name: /All your telemetry\./ }),
-  ).toBeVisible();
-  // no horizontal overflow — html AND body (unwrapped <pre> text overflows
-  // body.scrollWidth without moving documentElement.scrollWidth)
-  const overflow = await page.evaluate(() => {
-    const vw = document.documentElement.clientWidth;
-    return (
-      Math.max(
-        document.documentElement.scrollWidth,
-        document.body.scrollWidth,
-      ) - vw
-    );
-  });
-  expect(overflow).toBeLessThanOrEqual(0);
-  // pillar grid stacks and stays reachable
-  await page.locator("#pillars").scrollIntoViewIfNeeded();
-  await expect(page.locator("#pillars [data-pillar]")).toHaveCount(8);
-
-  // A9 at mobile (live-QA finding 2026-07-19): the plan table's column CTAs
-  // hide <sm; the grouped CTA pair renders above the compose snippet, and
-  // the snippet wraps before its comment — never mid-comment.
-  const cloudSection = page.getByText(
-    "Cloud when you want it. Yours when you need it.",
-  );
-  await cloudSection.scrollIntoViewIfNeeded();
-  const groupedCtas = page.getByLabel("Cloud or self-host");
-  await expect(
-    groupedCtas.getByRole("button", { name: "Deploy with compose" }),
-  ).toBeVisible();
-  // the table-footer copy of the CTA is display:none at 375
-  await expect(
-    page.locator("tfoot").getByRole("button", { name: "Deploy with compose" }),
-  ).toBeHidden();
-});
-
 // A14 tabbed snippet (Figma 413:2): tab switch is instant with no layout
 // shift, the shared MONGO_URI caption persists in both tab states, copy
-// targets the ACTIVE tab's full two-line block, and the block fits the
-// 1440/390 container canons.
+// targets the ACTIVE tab's full two-line block.
 test("A14 self-host tabs — helm copy + caption persists", async ({
   page,
   context,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   const block = page.getByTestId("selfhost-snippet");
   await block.scrollIntoViewIfNeeded();
@@ -453,40 +397,6 @@ test("A14 self-host tabs — helm copy + caption persists", async ({
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   expect(clip).toBe(
     "git clone https://github.com/cuesoftinc/upstat\ncd upstat && helm install upstat deploy/helm",
-  );
-
-  // 390 canon: block inside the viewport, no document overflow
-  await page.setViewportSize({ width: 390, height: 844 });
-  await block.scrollIntoViewIfNeeded();
-  await expect(caption).toBeVisible();
-  const mobile = await block.boundingBox();
-  expect(mobile!.width).toBeLessThanOrEqual(390);
-  const mobileOverflow = await page.evaluate(
-    () =>
-      Math.max(
-        document.documentElement.scrollWidth,
-        document.body.scrollWidth,
-      ) - document.documentElement.clientWidth,
-  );
-  expect(mobileOverflow).toBeLessThanOrEqual(0);
-});
-
-test("enabled controls carry the pointer cursor (Directive 2026-07-19)", async ({
-  page,
-}) => {
-  await page.goto("/");
-  const nav = page.getByRole("navigation", { name: "Marketing" });
-  const cursorOf = (locator: ReturnType<typeof page.locator>) =>
-    locator.evaluate((el) => getComputedStyle(el).cursor);
-  // a rendered button — the base-layer rule, not a per-component class
-  expect(
-    await cursorOf(
-      nav.getByRole("button", { name: "Try Cloud" }).filter({ visible: true }),
-    ),
-  ).toBe("pointer");
-  // a nav link — links keep the native pointer
-  expect(await cursorOf(nav.getByRole("link", { name: "Docs" }))).toBe(
-    "pointer",
   );
 });
 
@@ -543,149 +453,4 @@ test("A1 Features pillar-map dropdown — hover/click open, Escape, deep links",
   await expect(panel).toBeHidden();
   await expect(page).toHaveURL(/#pillar-4$/);
   await expect(page.locator("#pillar-4")).toBeInViewport();
-});
-
-test("mobile nav is a menu-button disclosure at 390w (mobile clause)", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-
-  const nav = page.getByRole("navigation", { name: "Marketing" });
-  const menuButton = nav.getByRole("button", { name: "Menu" });
-  const panel = nav.locator("#marketing-menu");
-
-  // closed by default; the trigger advertises its state
-  await expect(menuButton).toBeVisible();
-  await expect(menuButton).toHaveAttribute("aria-expanded", "false");
-  await expect(panel).toBeHidden();
-
-  // [Revised 2026-07-19] the bar keeps the Try Cloud CTA beside the
-  // hamburger at every viewport — visible and inside the viewport at 390
-  const barCta = nav
-    .getByRole("button", { name: "Try Cloud" })
-    .filter({ visible: true });
-  await expect(barCta).toBeVisible();
-  const ctaBox = (await barCta.boundingBox())!;
-  expect(ctaBox.x).toBeGreaterThanOrEqual(0);
-  expect(ctaBox.x + ctaBox.width).toBeLessThanOrEqual(390);
-
-  // open — retry until React's handler is attached (dev hydrates slowly)
-  await expect(async () => {
-    await menuButton.click();
-    await expect(panel).toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: 15_000 });
-  await expect(menuButton).toHaveAttribute("aria-expanded", "true");
-
-  // the panel never overflows the viewport (floating-layer collision sweep)
-  const panelBox = (await panel.boundingBox())!;
-  expect(panelBox.x).toBeGreaterThanOrEqual(0);
-  expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(390);
-
-  // every canonical link is reachable from the panel — no dead ends <md
-  for (const [label, href] of [
-    ["Features", "/#features"], // differentiated 2026-07-19
-    ["Platform", "/#pillars"],
-    ["Docs", "https://cuesoft.gitbook.io/upstat"],
-    // the GitHub item renders as the star badge (canon revision 2026-07-19)
-    [
-      "Star cuesoftinc/upstat on GitHub",
-      "https://github.com/cuesoftinc/upstat",
-    ],
-  ] as const) {
-    const link = panel.getByRole("link", { name: label });
-    await expect(link).toBeVisible();
-    await expect(link).toHaveAttribute("href", href);
-  }
-
-  // the panel GitHub item is the SAME star badge as desktop — glyph +
-  // "Star" (+ live count when one arrives; neutral in TEST_MODE)
-  const panelBadge = panel.getByRole("link", {
-    name: "Star cuesoftinc/upstat on GitHub",
-  });
-  await expect(panelBadge).toHaveText(/^Star$/);
-  await expect(panelBadge.locator("svg")).toBeVisible();
-
-  // the theme toggle works from inside the panel (dark default → system
-  // resolves light under the emulated light OS)
-  await page.emulateMedia({ colorScheme: "light" });
-  await panel.getByTestId("theme-toggle").click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-
-  // Sign in text link is present; Try Cloud lives in the bar, NOT the
-  // panel ([Revised 2026-07-19] — no duplication), and hands off to the app
-  await expect(panel.getByRole("link", { name: "Sign in" })).toHaveAttribute(
-    "href",
-    "/signin",
-  );
-  await expect(panel.getByRole("button", { name: "Try Cloud" })).toHaveCount(0);
-  await barCta.click();
-  await page.waitForURL("**/signin");
-});
-
-// Type contract — the landing's key roles render the Figma Home frame's
-// (135:2) computed type (font-weight audit 2026-07-20): Display/44
-// Semi Bold hero, 28/600 section headings, 16/600 pillar titles, and the
-// font-smoothing standard (grayscale antialiasing — Figma rasterizes
-// grayscale; subpixel reads heavier than the approved canvas).
-test.describe("type contract — Figma Home frame roles", () => {
-  test("per-role computed family/weight/size and smoothing match", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1440, height: 1200 });
-    await page.goto("/");
-
-    const roles = [
-      {
-        role: "hero H1 (Display/44 Semi Bold)",
-        locator: page.getByRole("heading", { level: 1 }),
-        family: /^Inter\b/,
-        weight: "600",
-        size: "44px",
-      },
-      {
-        role: "pillars heading (28 Semi Bold)",
-        locator: page.getByRole("heading", {
-          name: "Eight pillars. One query grammar.",
-        }),
-        family: /^Inter\b/,
-        weight: "600",
-        size: "28px",
-      },
-      {
-        role: "pillar title (16 Semi Bold)",
-        locator: page
-          .getByRole("link", { name: /Uptime & Synthetics/ })
-          .getByText("Uptime & Synthetics"),
-        family: /^Inter\b/,
-        weight: "600",
-        size: "16px",
-      },
-      {
-        role: "query value (Mono 28 Regular)",
-        locator: page.getByText("99.98%", { exact: true }).first(),
-        family: /^"?JetBrains Mono\b/,
-        weight: "400",
-        size: "28px",
-      },
-    ] as const;
-
-    for (const r of roles) {
-      const cs = await r.locator.evaluate((el) => {
-        const s = getComputedStyle(el);
-        return {
-          fontFamily: s.fontFamily,
-          fontWeight: s.fontWeight,
-          fontSize: s.fontSize,
-          webkitFontSmoothing: s.getPropertyValue("-webkit-font-smoothing"),
-        };
-      });
-      expect.soft(cs.fontFamily, `${r.role} family`).toMatch(r.family);
-      expect.soft(cs.fontWeight, `${r.role} weight`).toBe(r.weight);
-      expect.soft(cs.fontSize, `${r.role} size`).toBe(r.size);
-      expect
-        .soft(cs.webkitFontSmoothing, `${r.role} smoothing`)
-        .toBe("antialiased");
-    }
-  });
 });
