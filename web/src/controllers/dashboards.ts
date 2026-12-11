@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { dashboardsRepo } from "@/models/repositories";
 import type { Dashboard, Widget, WidgetLayout } from "@/models";
 import { useRequest } from "./use-request";
+import { usePermissions } from "./permissions";
 
 /* ------------------------------------------------------------------ */
 /* Portable JSON (pages.md B2; api.md §6 "CRUD + portable JSON")        */
@@ -232,18 +233,23 @@ export function useDashboardController(id: string, initialEdit = false) {
   // `initialEdit` comes from the view's reactive useSearchParams, so it is
   // correct at mount — no effect needed (window.location would race
   // client-side navigation).
-  const [editMode, setEditMode] = useState(initialEdit);
+  const canEdit = usePermissions().can("dashboard.edit");
+  const [editRequested, setEditMode] = useState(initialEdit);
+  // A role that cannot edit never sees edit mode, whether it was asked for by
+  // the e shortcut or by ?edit=1 (docs/engineering.md section 2).
+  const editMode = editRequested && canEdit;
   const [savedPulse, setSavedPulse] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "e" || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
+      if (!canEdit) return;
       setEditMode((v) => !v);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [canEdit]);
 
   const pulseSaved = useCallback(() => {
     setSavedPulse(true);
