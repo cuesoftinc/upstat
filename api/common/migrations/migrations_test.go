@@ -2,7 +2,9 @@ package migrations
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/cuesoftinc/upstat/api/common/pkg/testenv"
 )
@@ -23,13 +27,17 @@ func TestStatementsSplitOnTerminators(t *testing.T) {
 }
 
 // TestClickHouseApplies runs the telemetry migrations against a real
-// ClickHouse (CLICKHOUSE_TEST_URL, e.g. http://localhost:8123/?database=upstat),
-// twice: the second pass must be a no-op.
+// ClickHouse (CLICKHOUSE_TEST_URL, e.g. http://localhost:8123/?database=upstat)
+// twice: the second pass re-checks ClickHouse's own ledger and is a no-op.
 func TestClickHouseApplies(t *testing.T) {
 	url := testenv.Require(t, "CLICKHOUSE_TEST_URL")
-	ch := ClickHouse{URL: url, User: os.Getenv("CLICKHOUSE_TEST_USER"), Password: os.Getenv("CLICKHOUSE_TEST_PASSWORD")}
+	ch := &ClickHouse{URL: url, User: os.Getenv("CLICKHOUSE_TEST_USER"), Password: os.Getenv("CLICKHOUSE_TEST_PASSWORD")}
 	for range 2 {
-		if err := ch.Apply(context.Background()); err != nil {
+		pending, err := pendingClickHouse(context.Background(), &fakeLedger{}, ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ch.applyPending(context.Background(), pending, func(string) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -86,11 +94,13 @@ func TestEveryTenantTableHasARowPolicy(t *testing.T) {
 }
 
 // fakeClickHouse records every statement and answers the migration runner's
-// own lookups.
+// own lookups. counts optionally reports a schema_migration count per
+// version, for the already-applied backfill branch; unset means "0".
 type fakeClickHouse struct {
 	mu         sync.Mutex
 	statements []string
 	userCount  string
+	counts     map[string]string
 }
 
 func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +111,13 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	switch {
 	case strings.HasPrefix(stmt, "SELECT count() FROM schema_migration"):
-		_, _ = w.Write([]byte("0\n"))
+		n := "0"
+		for version, count := range f.counts {
+			if strings.Contains(stmt, "'"+version+"'") {
+				n = count
+			}
+		}
+		_, _ = w.Write([]byte(n + "\n"))
 	case strings.HasPrefix(stmt, "SELECT count() FROM system.users"):
 		_, _ = w.Write([]byte(f.userCount + "\n"))
 	}
@@ -118,11 +134,67 @@ func (f *fakeClickHouse) saw(substr string) bool {
 	return false
 }
 
+func (f *fakeClickHouse) calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.statements)
+}
+
+func (f *fakeClickHouse) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statements = nil
+}
+
+// fakeLedger is an in-memory schema_migration ledger standing in for Postgres.
+type fakeLedger struct {
+	mu   sync.Mutex
+	done map[string]bool
+}
+
+func (l *fakeLedger) applied(_ context.Context, version string, applied *bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	*applied = l.done[version]
+	return nil
+}
+
+func (l *fakeLedger) record(_ context.Context, version string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done == nil {
+		l.done = map[string]bool{}
+	}
+	l.done[version] = true
+	return nil
+}
+
+func (l *fakeLedger) has(version string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.done[version]
+}
+
+func startApply(t *testing.T, ledger *fakeLedger, ch *ClickHouse) error {
+	t.Helper()
+	pending, err := pendingClickHouse(context.Background(), ledger, ch)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	return ch.applyPending(context.Background(), pending, func(name string) error {
+		return ledger.record(context.Background(), name)
+	})
+}
+
 func TestRowPoliciesBindToTheQueryUser(t *testing.T) {
 	fake := &fakeClickHouse{userCount: "1"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
-	if err := (ClickHouse{URL: srv.URL, QueryUser: "query_ro"}).Apply(context.Background()); err != nil {
+	ledger := &fakeLedger{}
+	if err := startApply(t, ledger, &ClickHouse{URL: srv.URL, QueryUser: "query_ro"}); err != nil {
 		t.Fatal(err)
 	}
 	if !fake.saw("CREATE ROW POLICY IF NOT EXISTS org ON otel_logs") || !fake.saw("TO query_ro") || fake.saw(queryUserToken) {
@@ -131,18 +203,25 @@ func TestRowPoliciesBindToTheQueryUser(t *testing.T) {
 	if !fake.saw("INSERT INTO schema_migration (version) VALUES ('clickhouse/0003_row_policies.sql')") {
 		t.Fatal("0003 was not recorded")
 	}
+	if !ledger.has("clickhouse/0003_row_policies.sql") {
+		t.Fatal("0003 was not recorded in the postgres ledger")
+	}
 }
 
 func TestRowPoliciesFailClosedWhenTheUserIsMissing(t *testing.T) {
 	fake := &fakeClickHouse{userCount: "0"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
-	err := (ClickHouse{URL: srv.URL, QueryUser: "query_ro"}).Apply(context.Background())
+	ledger := &fakeLedger{}
+	err := startApply(t, ledger, &ClickHouse{URL: srv.URL, QueryUser: "query_ro"})
 	if err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("err = %v, want a missing-user error", err)
 	}
 	if fake.saw("CREATE ROW POLICY") || fake.saw("'clickhouse/0003_row_policies.sql')") {
 		t.Fatal("a policy was applied or recorded for a user that does not exist")
+	}
+	if ledger.has("clickhouse/0003_row_policies.sql") {
+		t.Fatal("0003 was recorded in postgres for a user that does not exist")
 	}
 }
 
@@ -150,11 +229,27 @@ func TestRowPoliciesWaitForAQueryUser(t *testing.T) {
 	fake := &fakeClickHouse{userCount: "1"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
-	if err := (ClickHouse{URL: srv.URL}).Apply(context.Background()); err != nil {
+	ledger := &fakeLedger{}
+	if err := startApply(t, ledger, &ClickHouse{URL: srv.URL}); err != nil {
 		t.Fatal(err)
 	}
 	if fake.saw("CREATE ROW POLICY") || fake.saw("'clickhouse/0003_row_policies.sql')") {
 		t.Fatal("without a query user the policy file must be left unapplied and unrecorded")
+	}
+	if ledger.has("clickhouse/0003_row_policies.sql") {
+		t.Fatal("0003 was recorded in postgres without a query user")
+	}
+	// Only 0003 was deferred: 0001 and 0002 still apply, and the next start with
+	// a query user must still be able to apply 0003.
+	if !ledger.has("clickhouse/0001_telemetry.sql") || !ledger.has("clickhouse/0002_tenancy.sql") {
+		t.Fatalf("ledger = %v; want 0001 and 0002 recorded", ledger.done)
+	}
+	fake.reset()
+	if err := startApply(t, ledger, &ClickHouse{URL: srv.URL, QueryUser: "query_ro"}); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.saw("CREATE ROW POLICY IF NOT EXISTS org ON otel_logs") || !ledger.has("clickhouse/0003_row_policies.sql") {
+		t.Fatalf("the deferred 0003 did not apply on the next start: statements=%q ledger=%v", fake.statements, ledger.done)
 	}
 }
 
@@ -162,8 +257,84 @@ func TestQueryUserMustBeAPlainName(t *testing.T) {
 	fake := &fakeClickHouse{userCount: "1"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
-	if err := (ClickHouse{URL: srv.URL, QueryUser: "ro; DROP TABLE x"}).Apply(context.Background()); err == nil {
+	if err := startApply(t, &fakeLedger{}, &ClickHouse{URL: srv.URL, QueryUser: "ro; DROP TABLE x"}); err == nil {
 		t.Fatal("an unsafe user name must be refused")
+	}
+}
+
+func TestNoClickHouseCallWhenStoredSchemaIsCurrent(t *testing.T) {
+	fake := &fakeClickHouse{userCount: "1"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	ch := &ClickHouse{URL: srv.URL, QueryUser: "query_ro"}
+	ledger := &fakeLedger{}
+	if err := startApply(t, ledger, ch); err != nil {
+		t.Fatal(err)
+	}
+	first := fake.calls()
+	if first == 0 {
+		t.Fatal("first start made no ClickHouse calls; want the pending migrations applied")
+	}
+
+	// #401: with the stored version current, a cold start makes no ClickHouse
+	// call at all, so it cannot wait for an idle ClickHouse to wake.
+	fake.reset()
+	if err := startApply(t, ledger, ch); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.calls(); got != 0 {
+		t.Fatalf("second start made %d ClickHouse calls; want 0 when the stored schema is current", got)
+	}
+}
+
+func TestDeferredRowPolicyDoesNotWakeClickHouse(t *testing.T) {
+	fake := &fakeClickHouse{userCount: "1"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	// 0001 and 0002 are recorded; only the query-user file is pending, and no
+	// query user is configured on this start.
+	ledger := &fakeLedger{done: map[string]bool{
+		"clickhouse/0001_telemetry.sql": true,
+		"clickhouse/0002_tenancy.sql":   true,
+	}}
+	if err := startApply(t, ledger, &ClickHouse{URL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.calls(); got != 0 {
+		t.Fatalf("start made %d ClickHouse calls; want 0 when only the deferred policy is pending", got)
+	}
+}
+
+func TestClickHouseAlreadyAppliedBackfillsPostgres(t *testing.T) {
+	versions := []string{
+		"clickhouse/0001_telemetry.sql",
+		"clickhouse/0002_tenancy.sql",
+		"clickhouse/0003_row_policies.sql",
+	}
+	counts := map[string]string{}
+	for _, v := range versions {
+		counts[v] = "1"
+	}
+	fake := &fakeClickHouse{userCount: "1", counts: counts}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	// ClickHouse already has every file (count>0) but Postgres does not: the
+	// first start after #401 deploys. DDL must be skipped, yet each file must
+	// still be recorded in Postgres (the backfill).
+	ledger := &fakeLedger{}
+	if err := startApply(t, ledger, &ClickHouse{URL: srv.URL, QueryUser: "query_ro"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range versions {
+		if !ledger.has(name) {
+			t.Errorf("%s was not backfilled into the postgres ledger", name)
+		}
+	}
+	if fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") || fake.saw("CREATE ROW POLICY") {
+		t.Fatalf("DDL ran for already-applied migrations: %q", fake.statements)
+	}
+	if !fake.saw("CREATE TABLE IF NOT EXISTS schema_migration") {
+		t.Fatalf("the clickhouse ledger table was not ensured: %q", fake.statements)
 	}
 }
 
@@ -191,8 +362,8 @@ func TestApplyWaitsForAnIdleServiceToWake(t *testing.T) {
 	waking := &wakingClickHouse{fake: &fakeClickHouse{userCount: "1"}, fails: 3}
 	srv := httptest.NewServer(waking)
 	defer srv.Close()
-	ch := ClickHouse{URL: srv.URL, QueryUser: "query_ro", WakeWait: 2 * time.Second, RetryEvery: 10 * time.Millisecond}
-	if err := ch.Apply(context.Background()); err != nil {
+	ch := &ClickHouse{URL: srv.URL, QueryUser: "query_ro", WakeWait: 2 * time.Second, RetryEvery: 10 * time.Millisecond}
+	if err := startApply(t, &fakeLedger{}, ch); err != nil {
 		t.Fatalf("apply after wake: %v", err)
 	}
 	if !waking.fake.saw("CREATE TABLE IF NOT EXISTS schema_migration") {
@@ -200,13 +371,150 @@ func TestApplyWaitsForAnIdleServiceToWake(t *testing.T) {
 	}
 }
 
+// TestApplyClickHouseSkipsClickHouseWhenCurrent exercises the production
+// ApplyClickHouse entry point (real Postgres ledger + advisory lock) against
+// a fake ClickHouse: the second call must make no ClickHouse call at all.
+func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
+	admin := testenv.Require(t, "TEST_DATABASE_URL")
+	ctx := context.Background()
+	root, err := pgxpool.New(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	name := fmt.Sprintf("upstat_test_%d", rand.Int63())
+	if _, err := root.Exec(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		r, err := pgxpool.New(context.Background(), admin)
+		if err == nil {
+			_, _ = r.Exec(context.Background(), `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
+			r.Close()
+		}
+	})
+	url := strings.Replace(admin, "/postgres?", "/"+name+"?", 1)
+	if url == admin {
+		url = strings.Replace(admin, "/postgres", "/"+name, 1)
+	}
+	if url == admin {
+		t.Fatalf("TEST_DATABASE_URL %q has no /postgres database to replace", admin)
+	}
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeClickHouse{userCount: "1"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	ch := &ClickHouse{URL: srv.URL, QueryUser: "query_ro"}
+	pending, err := ApplyClickHouse(ctx, pool, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) == 0 {
+		t.Fatal("first ApplyClickHouse returned no pending migrations")
+	}
+	if fake.calls() == 0 {
+		t.Fatal("first ApplyClickHouse made no ClickHouse calls")
+	}
+	var current int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migration WHERE version LIKE 'clickhouse/%'`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != len(pending) {
+		t.Fatalf("postgres recorded %d clickhouse migrations; want %d", current, len(pending))
+	}
+
+	fake.reset()
+	pending, err = ApplyClickHouse(ctx, pool, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("second ApplyClickHouse pending = %v; want none", pending)
+	}
+	if got := fake.calls(); got != 0 {
+		t.Fatalf("second ApplyClickHouse made %d ClickHouse calls; want 0", got)
+	}
+
+	// S1: a start without a query user, with only the row-policy file pending,
+	// must make no ClickHouse call through the production entry point.
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migration WHERE version = 'clickhouse/0003_row_policies.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	fake.reset()
+	pending, err = ApplyClickHouse(ctx, pool, &ClickHouse{URL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("deferred-only pending = %v; want none", pending)
+	}
+	if got := fake.calls(); got != 0 {
+		t.Fatalf("deferred-only call made %d ClickHouse calls; want 0", got)
+	}
+
+	// S1: with a query user and ClickHouse already holding every file
+	// (count>0), DDL is skipped but Postgres is backfilled.
+	fake.counts = map[string]string{
+		"clickhouse/0001_telemetry.sql":    "1",
+		"clickhouse/0002_tenancy.sql":      "1",
+		"clickhouse/0003_row_policies.sql": "1",
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM schema_migration WHERE version LIKE 'clickhouse/%'`); err != nil {
+		t.Fatal(err)
+	}
+	fake.reset()
+	pending, err = ApplyClickHouse(ctx, pool, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) == 0 {
+		t.Fatal("backfill call returned no pending migrations")
+	}
+	if fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") || fake.saw("CREATE ROW POLICY") {
+		t.Fatalf("backfill ran DDL for already-applied migrations: %q", fake.statements)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migration WHERE version LIKE 'clickhouse/%'`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != len(pending) {
+		t.Fatalf("backfill recorded %d clickhouse migrations in postgres; want %d", current, len(pending))
+	}
+}
+
+// TestCompatApplyDefersRowPoliciesWithoutQueryUser guards audit B1: the
+// exported compatibility Apply (used by api/query test setup with no query
+// user and no Postgres pool) must defer the row-policy file with a warning,
+// not fail closed in requireUser.
+func TestCompatApplyDefersRowPoliciesWithoutQueryUser(t *testing.T) {
+	fake := &fakeClickHouse{userCount: "1"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if err := (ClickHouse{URL: srv.URL}).Apply(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.saw("CREATE ROW POLICY") || fake.saw("'clickhouse/0003_row_policies.sql')") {
+		t.Fatal("compat Apply applied or recorded 0003 without a query user")
+	}
+	if !fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") {
+		t.Fatalf("compat Apply did not apply 0001: %q", fake.statements)
+	}
+}
+
 func TestApplyGivesUpWhenTheServiceNeverWakes(t *testing.T) {
 	waking := &wakingClickHouse{fake: &fakeClickHouse{userCount: "1"}, fails: 1 << 30}
 	srv := httptest.NewServer(waking)
 	defer srv.Close()
-	ch := ClickHouse{URL: srv.URL, QueryUser: "query_ro", WakeWait: 100 * time.Millisecond, RetryEvery: 10 * time.Millisecond}
+	ch := &ClickHouse{URL: srv.URL, QueryUser: "query_ro", WakeWait: 100 * time.Millisecond, RetryEvery: 10 * time.Millisecond}
 	start := time.Now()
-	if err := ch.Apply(context.Background()); err == nil || !strings.Contains(err.Error(), "not awake") {
+	if err := startApply(t, &fakeLedger{}, ch); err == nil || !strings.Contains(err.Error(), "not awake") {
 		t.Fatalf("want a not-awake error, got %v", err)
 	}
 	if time.Since(start) > 2*time.Second {

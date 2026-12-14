@@ -27,9 +27,7 @@ var files embed.FS
 // lockID is an arbitrary constant shared by every instance of this service.
 const lockID = 7_242_031_101
 
-// Apply runs the Postgres migrations under an advisory lock so concurrent
-// instances don't race.
-func Apply(ctx context.Context, pool *pgxpool.Pool) error {
+func withMigrationLock(ctx context.Context, pool *pgxpool.Pool, fn func(conn *pgxpool.Conn) error) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -45,40 +43,48 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 		version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
-	names, err := sorted("postgres")
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		var applied bool
-		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migration WHERE version = $1)`, name).Scan(&applied); err != nil {
-			return err
-		}
-		if applied {
-			continue
-		}
-		sql, err := files.ReadFile(name)
+	return fn(conn)
+}
+
+// Apply runs the Postgres migrations under an advisory lock so concurrent
+// instances don't race.
+func Apply(ctx context.Context, pool *pgxpool.Pool) error {
+	return withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
+		names, err := sorted("postgres")
 		if err != nil {
 			return err
 		}
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return err
+		for _, name := range names {
+			var applied bool
+			if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migration WHERE version = $1)`, name).Scan(&applied); err != nil {
+				return err
+			}
+			if applied {
+				continue
+			}
+			sql, err := files.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck // the Exec error is the one to report
+				return fmt.Errorf("migration %s: %w", name, err)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO schema_migration (version) VALUES ($1)`, name); err != nil {
+				tx.Rollback(ctx) //nolint:errcheck
+				return err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return err
+			}
+			slog.Info("migration applied", "store", "postgres", "version", name)
 		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
-			tx.Rollback(ctx) //nolint:errcheck // the Exec error is the one to report
-			return fmt.Errorf("migration %s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migration (version) VALUES ($1)`, name); err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
-		slog.Info("migration applied", "store", "postgres", "version", name)
-	}
-	return nil
+		return nil
+	})
 }
 
 func sorted(dir string) ([]string, error) {
@@ -91,6 +97,99 @@ func sorted(dir string) ([]string, error) {
 const queryUserToken = "{{query_user}}"
 
 var userName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+// migrationLedger records applied ClickHouse migrations in Postgres, so a
+// cold start can tell whether ClickHouse is current - and skip waking it -
+// without asking ClickHouse itself (#401).
+type migrationLedger interface {
+	applied(ctx context.Context, version string, applied *bool) error
+	record(ctx context.Context, version string) error
+}
+
+type postgresLedger struct{ conn *pgxpool.Conn }
+
+func (l postgresLedger) applied(ctx context.Context, version string, applied *bool) error {
+	return l.conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migration WHERE version = $1)`, version).Scan(applied)
+}
+
+func (l postgresLedger) record(ctx context.Context, version string) error {
+	_, err := l.conn.Exec(ctx, `INSERT INTO schema_migration (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`, version)
+	return err
+}
+
+func (c *ClickHouse) defaults() {
+	if c.Client == nil {
+		c.Client = &http.Client{Timeout: 60 * time.Second}
+	}
+	if c.WakeWait == 0 {
+		c.WakeWait = 150 * time.Second
+	}
+	if c.RetryEvery == 0 {
+		c.RetryEvery = 5 * time.Second
+	}
+}
+
+// ApplyClickHouse makes no ClickHouse call when Postgres records every
+// ClickHouse migration as applied; otherwise it applies the pending files
+// and records each one in Postgres, returning the files that were pending at
+// entry. A file that names the query user is pending only when a query user
+// is configured, so a start without one never wakes ClickHouse for a
+// migration it would defer anyway. It holds the migration lock across any
+// wake, so concurrent cold starts serialize and later ones see "current".
+func ApplyClickHouse(ctx context.Context, pool *pgxpool.Pool, c *ClickHouse) ([]string, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("applying clickhouse migrations: nil postgres pool")
+	}
+	if c == nil {
+		return nil, fmt.Errorf("applying clickhouse migrations: nil clickhouse config")
+	}
+	var pending []string
+	err := withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
+		ledger := postgresLedger{conn: conn}
+		var err error
+		pending, err = pendingClickHouse(ctx, ledger, c)
+		if err != nil {
+			return err
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		return c.applyPending(ctx, pending, func(name string) error {
+			if err := ledger.record(ctx, name); err != nil {
+				return fmt.Errorf("recording clickhouse migration %s in postgres: %w", name, err)
+			}
+			return nil
+		})
+	})
+	return pending, err
+}
+
+func pendingClickHouse(ctx context.Context, ledger migrationLedger, ch *ClickHouse) ([]string, error) {
+	names, err := sorted("clickhouse")
+	if err != nil {
+		return nil, err
+	}
+	var pending []string
+	for _, name := range names {
+		raw, err := files.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		text := string(raw)
+		if strings.Contains(text, queryUserToken) && ch.QueryUser == "" {
+			slog.Warn("clickhouse migration left for a start with a query user", "version", name)
+			continue
+		}
+		var applied bool
+		if err := ledger.applied(ctx, name, &applied); err != nil {
+			return nil, err
+		}
+		if !applied {
+			pending = append(pending, name)
+		}
+	}
+	return pending, nil
+}
 
 // ClickHouse applies the telemetry-plane migrations over the HTTP
 // interface. Every statement is idempotent (IF NOT EXISTS), and a
@@ -109,16 +208,20 @@ type ClickHouse struct {
 	RetryEvery time.Duration
 }
 
+// Apply applies every ClickHouse migration directly against ClickHouse,
+// without the Postgres ledger. Production startup uses ApplyClickHouse; this
+// remains for callers with no Postgres pool (the api/query test setup).
 func (c ClickHouse) Apply(ctx context.Context) error {
-	if c.Client == nil {
-		c.Client = &http.Client{Timeout: 60 * time.Second}
+	names, err := sorted("clickhouse")
+	if err != nil {
+		return err
 	}
-	if c.WakeWait == 0 {
-		c.WakeWait = 150 * time.Second
-	}
-	if c.RetryEvery == 0 {
-		c.RetryEvery = 5 * time.Second
-	}
+	ch := c
+	return ch.applyPending(ctx, names, func(string) error { return nil })
+}
+
+func (c *ClickHouse) applyPending(ctx context.Context, pending []string, onApplied func(string) error) error {
+	c.defaults()
 	if err := c.awake(ctx); err != nil {
 		return err
 	}
@@ -126,49 +229,52 @@ func (c ClickHouse) Apply(ctx context.Context) error {
 		ENGINE = MergeTree ORDER BY version`); err != nil {
 		return err
 	}
-	names, err := sorted("clickhouse")
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		applied, err := c.query(ctx, fmt.Sprintf(`SELECT count() FROM schema_migration WHERE version = '%s'`, name))
+	for _, name := range pending {
+		already, err := c.query(ctx, fmt.Sprintf(`SELECT count() FROM schema_migration WHERE version = '%s'`, name))
 		if err != nil {
 			return err
 		}
-		if strings.TrimSpace(applied) != "0" {
-			continue
+		backfilled := strings.TrimSpace(already) != "0"
+		if !backfilled {
+			raw, err := files.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			text := string(raw)
+			if strings.Contains(text, queryUserToken) {
+				if c.QueryUser == "" {
+					slog.Warn("clickhouse migration left for a start with a query user", "version", name)
+					continue
+				}
+				if err := c.requireUser(ctx); err != nil {
+					return fmt.Errorf("clickhouse migration %s: %w", name, err)
+				}
+				text = strings.ReplaceAll(text, queryUserToken, c.QueryUser)
+			}
+			for _, stmt := range Statements(text) {
+				if err := c.exec(ctx, stmt); err != nil {
+					return fmt.Errorf("clickhouse migration %s: %w", name, err)
+				}
+			}
+			if err := c.exec(ctx, fmt.Sprintf(`INSERT INTO schema_migration (version) VALUES ('%s')`, name)); err != nil {
+				return err
+			}
 		}
-		raw, err := files.ReadFile(name)
-		if err != nil {
+		if err := onApplied(name); err != nil {
 			return err
 		}
-		text := string(raw)
-		if strings.Contains(text, queryUserToken) {
-			if c.QueryUser == "" {
-				slog.Warn("clickhouse migration left for a start with a query user", "version", name)
-				continue
-			}
-			if err := c.requireUser(ctx); err != nil {
-				return fmt.Errorf("clickhouse migration %s: %w", name, err)
-			}
-			text = strings.ReplaceAll(text, queryUserToken, c.QueryUser)
+		if backfilled {
+			slog.Info("migration already applied in clickhouse; recorded in postgres", "store", "clickhouse", "version", name)
+		} else {
+			slog.Info("migration applied", "store", "clickhouse", "version", name)
 		}
-		for _, stmt := range Statements(text) {
-			if err := c.exec(ctx, stmt); err != nil {
-				return fmt.Errorf("clickhouse migration %s: %w", name, err)
-			}
-		}
-		if err := c.exec(ctx, fmt.Sprintf(`INSERT INTO schema_migration (version) VALUES ('%s')`, name)); err != nil {
-			return err
-		}
-		slog.Info("migration applied", "store", "clickhouse", "version", name)
 	}
 	return nil
 }
 
 // requireUser fails closed when the query user is missing: a row policy
 // for a user that does not exist protects nothing.
-func (c ClickHouse) requireUser(ctx context.Context) error {
+func (c *ClickHouse) requireUser(ctx context.Context) error {
 	if !userName.MatchString(c.QueryUser) {
 		return fmt.Errorf("query user %q is not a plain name", c.QueryUser)
 	}
@@ -211,7 +317,7 @@ func Statements(sql string) []string {
 
 // awake retries SELECT 1 until ClickHouse answers: an idle ClickHouse Cloud
 // service wakes on the first request and can take minutes.
-func (c ClickHouse) awake(ctx context.Context) error {
+func (c *ClickHouse) awake(ctx context.Context) error {
 	deadline := time.Now().Add(c.WakeWait)
 	for attempt := 1; ; attempt++ {
 		_, err := c.query(ctx, "SELECT 1")
@@ -230,12 +336,12 @@ func (c ClickHouse) awake(ctx context.Context) error {
 	}
 }
 
-func (c ClickHouse) exec(ctx context.Context, stmt string) error {
+func (c *ClickHouse) exec(ctx context.Context, stmt string) error {
 	_, err := c.query(ctx, stmt)
 	return err
 }
 
-func (c ClickHouse) query(ctx context.Context, stmt string) (string, error) {
+func (c *ClickHouse) query(ctx context.Context, stmt string) (string, error) {
 	u, err := url.Parse(c.URL)
 	if err != nil {
 		return "", err
