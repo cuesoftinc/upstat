@@ -27,7 +27,8 @@ snake_case codes (`bad_shape`, `not_found`, `internal`).
 
 | Surface | Service | Port | Hostname | CORS/origin enforcement |
 | --- | --- | --- | --- | --- |
-| `/v1/events`, `/v1/stats`, `/v1/query`, `/v1/channels`, `/v1/monitors/*/rules` | **api/common** (Go, HTTP mux with h2c) | 8080 | `api-upstat.cuesoft.io` | in-app middleware (origin allowlist per property for /v1/events; standard CORS for user routes) |
+| `/v1/events`, `/v1/channels`, `/v1/monitors/*/rules` | **api/common** (Go, HTTP mux with h2c) | 8080 | `api-upstat.cuesoft.io` | in-app middleware (origin allowlist per property for /v1/events; standard CORS for user routes) |
+| `/v1/query`, `/v1/stats`, `/v1/logs*`, `/v1/traces*`, `/v1/services`, `/v1/metrics*`, `/v1/rum*`, `/v1/usage` | **api/query** (Go, read-only ClickHouse), forwarded untouched by api/common at `QUERY_URL` | 8083 (query's listen port; at the API host clients reach common, which forwards) | `api-upstat.cuesoft.io` (via common) | caller session/bearer forwarded as-is; api/query authenticates and scopes itself; standard CORS at common |
 | `upstat.js` static | web | 3000 | `upstat.cuesoft.io/upstat.js` | n/a (public asset) |
 | OTLP gRPC/HTTP (OBS-001) | ingest gateway (new service at OBS-001) | 4317/4318 | `ingest.upstat.cuesoft.io` | key-authed, no browser CORS |
 

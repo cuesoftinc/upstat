@@ -143,9 +143,9 @@ paths:
   /v1/status/{slug}:
     get: {"tags":["status"],"summary":"Get public status-page data (no authentication)","description":"Successful responses set Cache-Control: public, max-age=30, stale-while-revalidate=300.","parameters":[{"$ref":"#/components/parameters/Slug"}],"responses":{"200":{"description":"Public status page","content":{"application/json":{"schema":{"$ref":"#/components/schemas/StatusPage"}}}},"404":{"description":"not_found","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}
   /v1/stats:
-    get: { tags: [stats], summary: "Rollup series (uniques_additive: false in metadata)", security: [{ session: [] }], responses: { "200": { description: Series } } }
+    get: { tags: [stats], summary: "Rollup series (uniques_additive: false in metadata)", security: [{ session: [] }], responses: { "200": { description: Series }, "502": { description: "backend_unavailable (api/query unreachable via api/common forwarding)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } } } }
   /v1/query:
-    post: { tags: [query], summary: Shared-grammar query (query-grammar.md), security: [{ session: [] }], responses: { "200": { description: Results }, "400": { description: "invalid_query {position, hint}" } } }
+    post: { tags: [query], summary: Shared-grammar query (query-grammar.md), security: [{ session: [] }], responses: { "200": { description: Results }, "400": { description: "invalid_query {position, hint}" }, "502": { description: "backend_unavailable (api/query unreachable via api/common forwarding)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } } } }
   /v1/auth/sso/google:
     get:
       tags: [auth]

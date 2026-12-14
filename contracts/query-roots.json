@@ -1,0 +1,12 @@
+{
+  "roots": [
+    "query",
+    "logs",
+    "traces",
+    "services",
+    "metrics",
+    "rum",
+    "usage",
+    "stats"
+  ]
+}
