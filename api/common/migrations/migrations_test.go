@@ -262,6 +262,63 @@ func TestQueryUserMustBeAPlainName(t *testing.T) {
 	}
 }
 
+// #518: count payloads are parsed as integers; anything else errors instead
+// of being treated as "already applied".
+func TestCountOf(t *testing.T) {
+	cases := []struct {
+		payload string
+		want    int
+		ok      bool
+	}{
+		{"0\n", 0, true},
+		{"1\n", 1, true},
+		{" 42 ", 42, true},
+		{"", 0, false},
+		{"garbage", 0, false},
+		{"1.5", 0, false},
+	}
+	for _, c := range cases {
+		got, err := countOf(c.payload)
+		if c.ok && (err != nil || got != c.want) {
+			t.Errorf("countOf(%q) = %d, %v; want %d, nil", c.payload, got, err, c.want)
+		}
+		if !c.ok && err == nil {
+			t.Errorf("countOf(%q) = %d, nil; want an error", c.payload, got)
+		}
+	}
+}
+
+func TestGarbageCountFailsInsteadOfBackfilling(t *testing.T) {
+	fake := &fakeClickHouse{userCount: "1", counts: map[string]string{"clickhouse/0001_telemetry.sql": "garbage"}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	ledger := &fakeLedger{}
+	err := startApply(t, ledger, &ClickHouse{URL: srv.URL, QueryUser: "query_ro"})
+	if err == nil || !strings.Contains(err.Error(), "counting applied rows") {
+		t.Fatalf("err = %v; want a count-parse error", err)
+	}
+	if ledger.has("clickhouse/0001_telemetry.sql") {
+		t.Fatal("a garbage count was recorded in postgres as applied")
+	}
+}
+
+// #518: an unsafe query-user name is rejected before any ClickHouse call, on
+// both the production replica path (startApply -> applyPending) and compat Apply.
+func TestUnsafeQueryUserFailsBeforeAnyClickHouseCall(t *testing.T) {
+	fake := &fakeClickHouse{userCount: "1"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if err := startApply(t, &fakeLedger{}, &ClickHouse{URL: srv.URL, QueryUser: "ro; DROP TABLE x"}); err == nil {
+		t.Fatal("startApply: an unsafe user name must be refused")
+	}
+	if err := (ClickHouse{URL: srv.URL, QueryUser: "ro; DROP TABLE x"}).Apply(context.Background()); err == nil {
+		t.Fatal("compat Apply: an unsafe user name must be refused")
+	}
+	if got := fake.calls(); got != 0 {
+		t.Fatalf("unsafe query user made %d ClickHouse calls; want 0", got)
+	}
+}
+
 func TestNoClickHouseCallWhenStoredSchemaIsCurrent(t *testing.T) {
 	fake := &fakeClickHouse{userCount: "1"}
 	srv := httptest.NewServer(fake)
@@ -330,8 +387,11 @@ func TestClickHouseAlreadyAppliedBackfillsPostgres(t *testing.T) {
 			t.Errorf("%s was not backfilled into the postgres ledger", name)
 		}
 	}
-	if fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") || fake.saw("CREATE ROW POLICY") {
+	if fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") || fake.saw("CREATE ROW POLICY") || fake.saw("ALTER TABLE") {
 		t.Fatalf("DDL ran for already-applied migrations: %q", fake.statements)
+	}
+	if fake.saw("INSERT INTO schema_migration (version) VALUES ('clickhouse/") {
+		t.Fatalf("backfill re-inserted into the clickhouse ledger: %q", fake.statements)
 	}
 	if !fake.saw("CREATE TABLE IF NOT EXISTS schema_migration") {
 		t.Fatalf("the clickhouse ledger table was not ensured: %q", fake.statements)
@@ -486,8 +546,11 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 	if len(pending) == 0 {
 		t.Fatal("backfill call returned no pending migrations")
 	}
-	if fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") || fake.saw("CREATE ROW POLICY") {
+	if fake.saw("CREATE TABLE IF NOT EXISTS otel_logs") || fake.saw("CREATE ROW POLICY") || fake.saw("ALTER TABLE") {
 		t.Fatalf("backfill ran DDL for already-applied migrations: %q", fake.statements)
+	}
+	if fake.saw("INSERT INTO schema_migration (version) VALUES ('clickhouse/") {
+		t.Fatalf("backfill re-inserted into the clickhouse ledger: %q", fake.statements)
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migration WHERE version LIKE 'clickhouse/%'`).Scan(&current); err != nil {
 		t.Fatal(err)
