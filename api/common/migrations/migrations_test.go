@@ -383,8 +383,16 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 	}
 	defer root.Close()
 	name := fmt.Sprintf("upstat_test_%d", rand.Int63())
-	if _, err := root.Exec(ctx, `CREATE DATABASE `+name); err != nil {
-		t.Fatal(err)
+	// Same bootstrap as service_test.go's newEnv: the migrations run as the
+	// non-superuser app role that owns the database, as in production, so
+	// permission errors are not masked by superuser rights.
+	for _, stmt := range []string{
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_app') THEN CREATE ROLE upstat_app LOGIN PASSWORD 'app'; END IF; END $$`,
+		`CREATE DATABASE ` + name + ` OWNER upstat_app`,
+	} {
+		if _, err := root.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
 		r, err := pgxpool.New(context.Background(), admin)
@@ -393,7 +401,7 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 			r.Close()
 		}
 	})
-	url := strings.Replace(admin, "/postgres?", "/"+name+"?", 1)
+	url := strings.Replace(strings.Replace(admin, "postgres:postgres@", "upstat_app:app@", 1), "/postgres?", "/"+name+"?", 1)
 	if url == admin {
 		url = strings.Replace(admin, "/postgres", "/"+name, 1)
 	}

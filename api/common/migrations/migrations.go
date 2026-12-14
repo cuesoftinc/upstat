@@ -176,17 +176,18 @@ func pendingClickHouse(ctx context.Context, ledger migrationLedger, ch *ClickHou
 			return nil, err
 		}
 		text := string(raw)
-		if strings.Contains(text, queryUserToken) && ch.QueryUser == "" {
-			slog.Warn("clickhouse migration left for a start with a query user", "version", name)
-			continue
-		}
 		var applied bool
 		if err := ledger.applied(ctx, name, &applied); err != nil {
 			return nil, err
 		}
-		if !applied {
-			pending = append(pending, name)
+		if applied {
+			continue
 		}
+		if strings.Contains(text, queryUserToken) && ch.QueryUser == "" {
+			slog.Warn("clickhouse migration left for a start with a query user", "version", name)
+			continue
+		}
+		pending = append(pending, name)
 	}
 	return pending, nil
 }
@@ -264,7 +265,7 @@ func (c *ClickHouse) applyPending(ctx context.Context, pending []string, onAppli
 			return err
 		}
 		if backfilled {
-			slog.Info("migration already applied in clickhouse; recorded in postgres", "store", "clickhouse", "version", name)
+			slog.Info("migration already applied in clickhouse; skipped", "store", "clickhouse", "version", name)
 		} else {
 			slog.Info("migration applied", "store", "clickhouse", "version", name)
 		}
