@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,6 +144,9 @@ func ApplyClickHouse(ctx context.Context, pool *pgxpool.Pool, c *ClickHouse) ([]
 	if c == nil {
 		return nil, fmt.Errorf("applying clickhouse migrations: nil clickhouse config")
 	}
+	if err := c.validQueryUser(); err != nil {
+		return nil, err
+	}
 	var pending []string
 	err := withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
 		ledger := postgresLedger{conn: conn}
@@ -222,6 +226,9 @@ func (c ClickHouse) Apply(ctx context.Context) error {
 }
 
 func (c *ClickHouse) applyPending(ctx context.Context, pending []string, onApplied func(string) error) error {
+	if err := c.validQueryUser(); err != nil {
+		return err
+	}
 	c.defaults()
 	if err := c.awake(ctx); err != nil {
 		return err
@@ -235,7 +242,11 @@ func (c *ClickHouse) applyPending(ctx context.Context, pending []string, onAppli
 		if err != nil {
 			return err
 		}
-		backfilled := strings.TrimSpace(already) != "0"
+		count, err := countOf(already)
+		if err != nil {
+			return fmt.Errorf("clickhouse migration %s: counting applied rows: %w", name, err)
+		}
+		backfilled := count != 0
 		if !backfilled {
 			raw, err := files.ReadFile(name)
 			if err != nil {
@@ -273,17 +284,42 @@ func (c *ClickHouse) applyPending(ctx context.Context, pending []string, onAppli
 	return nil
 }
 
+// validQueryUser rejects a configured query user that is not a plain name
+// before any ClickHouse call, so a misconfigured start fails fast instead of
+// waking ClickHouse first (#518). An empty name is valid: the row-policy
+// migration is deferred for a later start.
+func (c *ClickHouse) validQueryUser() error {
+	if c.QueryUser != "" && !userName.MatchString(c.QueryUser) {
+		return fmt.Errorf("query user %q is not a plain name", c.QueryUser)
+	}
+	return nil
+}
+
+// countOf parses a ClickHouse count() payload as an integer; anything
+// else (empty or garbage body) is an error, never silently "applied" (#518).
+func countOf(payload string) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(payload))
+	if err != nil {
+		return 0, fmt.Errorf("unexpected clickhouse count %q: %w", strings.TrimSpace(payload), err)
+	}
+	return n, nil
+}
+
 // requireUser fails closed when the query user is missing: a row policy
 // for a user that does not exist protects nothing.
 func (c *ClickHouse) requireUser(ctx context.Context) error {
-	if !userName.MatchString(c.QueryUser) {
-		return fmt.Errorf("query user %q is not a plain name", c.QueryUser)
+	if err := c.validQueryUser(); err != nil {
+		return err
 	}
 	n, err := c.query(ctx, fmt.Sprintf(`SELECT count() FROM system.users WHERE name = '%s'`, c.QueryUser))
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(n) == "0" {
+	count, err := countOf(n)
+	if err != nil {
+		return fmt.Errorf("counting query users: %w", err)
+	}
+	if count == 0 {
 		return fmt.Errorf("query user %q does not exist", c.QueryUser)
 	}
 	return nil
