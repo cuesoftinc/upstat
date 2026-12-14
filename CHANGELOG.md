@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A Valkey key prefix without a trailing colon now gets one in every service.
+- Analytics warns once per five minutes for a repeating Valkey failure.
+
 ### Added
 
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).
@@ -19,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Daily prune job for expired telemetry and check history.
 
 - Monitor CRUD, recent checks and status page endpoints on api-common.
+- Webhook alert channels return a one-time `signing_secret` on create and support `POST /v1/channels/{id}/rotate` (admin-only) to replace the secret and reset verification.
 - `POST /internal/jobs/run-checks` on api/common, guarded by scheduler OIDC token.
 - `WORKER_ENABLED` flag to turn off the in-process monitor loop.
 - Staging estate documented: Cloud Run, Cloud Scheduler, Valkey and the `stg` secrets config.
@@ -166,6 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Release deploys also retry while the region is out of CPU quota.
+- A failed probe deploy in one region no longer cancels the other region.
 - The logs, metrics, traces, services and RUM pages now show an error with a retry (and a no-access message on a 403) when a request fails, instead of the empty or onboarding state or a loading skeleton that never ends (#415).
 - The monitors, uptime and synthetic check pages now show an error with a retry (and a no-access message on a 403) when a request fails, instead of an empty list or a loading skeleton that never ends (#414).
 - A render error in a page now shows a branded error page with Try again and Dashboard links (#435).

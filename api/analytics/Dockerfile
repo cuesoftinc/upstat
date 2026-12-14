@@ -1,7 +1,7 @@
 # api/analytics. Build context = the repository root, so the image can copy
 # the Kafka JSON Schemas from api/common/contract:
 #   docker build -f api/analytics/Dockerfile .
-FROM python:3.12-slim
+FROM mirror.gcr.io/library/python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 CONTRACT_DIR=/app/contract MODEL_DIR=/tmp/upstat-models
 WORKDIR /app
 
@@ -19,4 +19,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8082')+'/health').status==200 else 1)"
 # No access log: the routes are health checks and the scheduler's jobs;
 # work arrives over Kafka and is logged per message.
-CMD ["sh","-c","uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8082} --no-access-log"]
+CMD ["python", "serve.py"]
