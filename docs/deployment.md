@@ -10,7 +10,7 @@
 
 | Surface | Runs on | Called by |
 | --- | --- | --- |
-| `api/common` (Go, HTTP/h2c) | Cloud Run `upstat-api-common` (HTTP/2 enabled). Runs the Postgres and ClickHouse migrations on start, owns the outbox and consumes `cuelabs.results` | web proxy, Cloud Scheduler |
+| `api/common` (Go, HTTP/h2c) | Cloud Run `upstat-api-common` (HTTP/2 enabled). Runs the Postgres migrations on start and applies any pending ClickHouse migrations (checking the Postgres ledger first, so a current schema makes no ClickHouse call), owns the outbox and consumes `cuelabs.results` | web proxy, Cloud Scheduler |
 | `api/query` (Go, ClickHouse reads) | Cloud Run `upstat-api-query`. Public `/v1/*` reads for signed-in users, `/internal/v1/*` for services | web proxy, common, analytics |
 | `api/observability` (NestJS ingest gateway) | Cloud Run `upstat-api-observability` (OTLP/HTTP and `/v1/events`) and `upstat-api-observability-grpc` (OTLP/gRPC), one image | public (ingest keys) |
 | `api/analytics` (Python: evaluator, notifier, rules, SLOs, insights) | Cloud Run `upstat-api-analytics`, authenticated only. Consumes `cuelabs.requests` and `cuelabs.results` | Cloud Scheduler, wake calls |
@@ -22,6 +22,15 @@ Data path: OTLP and events go gateway → collector → ClickHouse (S-6).
 Check results also reach ClickHouse through the collector, sent by common.
 Kafka carries control events only (S-2), and config reaches the services as
 snapshot objects in the bucket plus `upstat.config.changed` (S-8).
+
+ClickHouse migrations are recorded in the Postgres ledger (#401, sub-issue
+of #333): Postgres is authoritative for "is ClickHouse current?", so a
+matching restore of Postgres without ClickHouse will not re-apply them —
+restore both together, or delete the `clickhouse/%` rows to force a re-run.
+The reverse self-heals: Postgres older or empty while ClickHouse is current
+backfills from ClickHouse's own ledger on the next start. The first deploy
+after #401 backfills those rows with one wake. Later cold starts make no
+ClickHouse call and pass `/ready` without waking it.
 
 ### Cloud Scheduler jobs
 
@@ -106,7 +115,8 @@ one:
   the values.
 
 First rollout order: bucket and stores, then the collector, then common
-(it runs the migrations), then query, observability and analytics, then the
+(it runs the migrations; pending ClickHouse migrations apply then, #401),
+then query, observability and analytics, then the
 probes, then the scheduler jobs (created paused, resumed once common and
 analytics answer `/ready`).
 

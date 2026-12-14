@@ -95,9 +95,12 @@ func run() error {
 		return err
 	}
 	if cfg.ClickHouseURL != "" {
-		ch := migrations.ClickHouse{URL: cfg.ClickHouseURL, User: cfg.ClickHouseUser, Password: cfg.ClickHousePassword,
+		ch := &migrations.ClickHouse{URL: cfg.ClickHouseURL, User: cfg.ClickHouseUser, Password: cfg.ClickHousePassword,
 			QueryUser: cfg.ClickHouseQueryUser}
-		if err := ch.Apply(ctx); err != nil {
+		// #401: ApplyClickHouse consults the Postgres ledger first and makes no
+		// ClickHouse call when the stored schema version is current, so a cold
+		// start with ClickHouse idle does not wait for it to wake.
+		if _, err := migrations.ApplyClickHouse(ctx, db.Pool, ch); err != nil {
 			return err
 		}
 	}

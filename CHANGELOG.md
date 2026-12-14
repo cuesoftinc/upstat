@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Common no longer wakes ClickHouse on a cold start when the Postgres ledger shows the schema current (#401, sub-issue of #333).
 - A Valkey key prefix without a trailing colon now gets one in every service.
 - Analytics warns once per five minutes for a repeating Valkey failure.
 
