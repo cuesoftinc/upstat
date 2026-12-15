@@ -30,7 +30,6 @@ import type {
   ServiceCatalogEntry,
   ServiceStats,
   Slo,
-  StatusPage,
   StatusPageConfig,
   SyntheticCheck,
   SyntheticCheckInput,

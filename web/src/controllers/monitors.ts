@@ -2,7 +2,7 @@
 
 import { useCallback } from "react";
 import { monitorsRepo } from "@/models/repositories";
-import type { Monitor, MonitorStatus } from "@/models";
+import type { Monitor } from "@/models";
 import { useRuleTest } from "./alerts";
 import { useRequest } from "./use-request";
 

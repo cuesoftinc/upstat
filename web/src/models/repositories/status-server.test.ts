@@ -12,10 +12,12 @@ const page = {
 };
 
 function stubFetch(result: Response | Error) {
-  const fn = vi.fn(async (_url: string, _init?: RequestInit) => {
-    if (result instanceof Error) throw result;
-    return result;
-  });
+  const fn = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+    async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  );
   vi.stubGlobal("fetch", fn);
   return fn;
 }
