@@ -13,6 +13,18 @@ export async function GET(
   { params }: { params: Promise<{ slug: string }> },
 ) {
   const { slug } = await params;
+
+  // e2e hook: simulates an upstream failure for the server-side render path.
+  // Reserved slug: the real slug pattern (^[a-z0-9]...) can never match it.
+  if (slug === "__upstream-error__") {
+    return new Response(
+      JSON.stringify({
+        error: { code: "internal", message: "simulated upstream failure" },
+      }),
+      { status: 500, headers: { "content-type": "application/json" } },
+    );
+  }
+
   const db = allStores().find((s) => s.statusSlug === slug);
   if (!db) return notFound("status page");
   return jsonOk(buildStatusPage(db, slug));

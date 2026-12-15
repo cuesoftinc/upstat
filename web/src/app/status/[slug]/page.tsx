@@ -7,6 +7,10 @@ import { UptimeCard } from "@/components/ui/UptimeCard";
 import { monitorPillStatus } from "@/controllers/monitor-status";
 import { loadPublicStatusPage } from "@/controllers/status-server";
 export const revalidate = 30;
+/** No slugs are known at build time; pages are generated on first visit and then cached (ISR). */
+export function generateStaticParams() {
+  return [];
+}
 
 /**
  * Public status page (Figma 132:3530) — server-rendered with 30 s ISR so
@@ -23,7 +27,6 @@ export default async function StatusPage({
   if (!page) notFound();
 
   const first = page.components[0];
-  // ...the existing return (...) block, unchanged
 
   return (
     <main
