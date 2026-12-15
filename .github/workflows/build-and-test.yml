@@ -322,3 +322,18 @@ jobs:
         run: |
           helm template upstat deploy/helm > /dev/null
           helm template upstat deploy/helm -f deploy/helm/values-local.yaml > /dev/null
+
+  # The one required check: every job above passed or was skipped for want of a change.
+  ci-done:
+    name: CI done
+    needs: [web, common, query, observability, analytics, probe, terraform, release-version, helm]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail when any job failed or was cancelled
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success" or .result == "skipped")' >/dev/null
