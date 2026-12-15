@@ -6,11 +6,19 @@ import { StatusPageHeader } from "@/components/ui/StatusPageHeader";
 import { UptimeCard } from "@/components/ui/UptimeCard";
 import { monitorPillStatus } from "@/controllers/monitor-status";
 import { loadPublicStatusPage } from "@/controllers/status-server";
+import { env } from "@/config/env";
+
+/** ISR window, kept in step with the API's max-age=30 (§6.7). */
 export const revalidate = 30;
 /** No slugs are known at build time; pages are generated on first visit and then cached (ISR). */
-export function generateStaticParams() {
-  return [];
-}
+
+/**
+ * ISR: no slugs are known at build time, so pages are generated on first
+ * visit and then cached. TEST_MODE builds skip this and render per request,
+ * because the mock store changes between e2e steps and its fetch is no-store,
+ * which can't run inside an ISR route.
+ */
+export const generateStaticParams = env.testMode ? undefined : () => [];
 
 /**
  * Public status page (Figma 132:3530) — server-rendered with 30 s ISR so
