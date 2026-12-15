@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -102,7 +103,34 @@ func (s *Services) RunChecks(ctx context.Context) error {
 			break
 		}
 	}
-	return s.runDueSynthetics(ctx)
+	if err := s.runDueSynthetics(ctx); err != nil {
+		return err
+	}
+	// In-request work (S-14): a due flush rides this pass instead of a
+	// background loop that Cloud Run would starve of CPU.
+	s.maybeFlush(ctx)
+	return nil
+}
+
+// maybeFlush flushes staged rows when the configurable interval has elapsed
+// since the last successful flush by this instance (failures retry on the
+// next pass, not after a full interval). Concurrent instances race safely:
+// the claim leases disjoint batches, and an empty tray makes no call.
+func (s *Services) maybeFlush(ctx context.Context) {
+	now := s.Now()
+	s.flushMu.Lock()
+	due := s.Config.CheckFlushInterval > 0 && (s.lastFlush.IsZero() || now.Sub(s.lastFlush) >= s.Config.CheckFlushInterval)
+	s.flushMu.Unlock()
+	if !due {
+		return
+	}
+	if err := s.FlushStaged(ctx); err != nil {
+		slog.WarnContext(ctx, "staged check-result flush failed; will retry", "error", err)
+		return
+	}
+	s.flushMu.Lock()
+	s.lastFlush = now
+	s.flushMu.Unlock()
 }
 
 // dispatch probes the claimed monitors and records their ticks; when the
@@ -169,14 +197,16 @@ func (s *Services) probe(ctx context.Context, due []repository.DueMonitor) []Che
 
 // relay publishes each region's result to analytics through the outbox,
 // keeps the list view's last response, records the claimed ticks as
-// dispatched in the same transaction, and copies the answered results to
-// the telemetry plane.
+// dispatched in the same transaction, and stages the answered results for
+// the batched ClickHouse load (#402). Alerts travel the outbox above,
+// unchanged; the flush to ClickHouse happens on its own interval.
 func (s *Services) relay(ctx context.Context, results []CheckResult, due []repository.DueMonitor) error {
 	expected := map[string][]string{}
 	for _, r := range results {
 		expected[r.TickID] = append(expected[r.TickID], r.Region)
 	}
 	err := s.DB.AsSystem(ctx, func(tx pgx.Tx) error {
+		var staged []repository.StagedResult
 		for _, r := range results {
 			payload := map[string]any{
 				"tick_id": r.TickID, "monitor_id": r.MonitorID, "org_id": r.OrgID, "region": r.Region,
@@ -195,23 +225,83 @@ func (s *Services) relay(ctx context.Context, results []CheckResult, due []repos
 				if err := repository.RecordCheck(ctx, tx, r.MonitorID, r.CheckedAt, int(r.TotalMs), r.StatusCode); err != nil {
 					return err
 				}
+				staged = append(staged, repository.StagedResult{TickID: r.TickID, MonitorID: r.MonitorID, OrgID: r.OrgID, Region: r.Region,
+					ScheduledAt: r.ScheduledAt, CheckedAt: r.CheckedAt, OK: r.OK, Cause: payload["cause"].(string), StatusCode: r.StatusCode,
+					DNSMs: r.DNSMs, ConnectMs: r.ConnectMs, TLSMs: r.TLSMs, TTFBms: r.TTFBMs, TotalMs: r.TotalMs, CertNotAfter: r.CertNotAfter})
 			}
+		}
+		if err := repository.StageResults(ctx, tx, staged); err != nil {
+			return err
 		}
 		return repository.CompleteMonitors(ctx, tx, due)
 	})
 	if err != nil {
 		return err
 	}
-	if s.Results != nil {
-		answered := results[:0:0]
-		for _, r := range results {
-			if !r.Missing {
-				answered = append(answered, r)
-			}
+	return nil
+}
+
+// flushBatch bounds one batched ClickHouse load; flushLease outlives a
+// slow send so a concurrent flusher cannot take the same rows. flushMaxRounds
+// bounds the drain loop per FlushStaged call.
+const (
+	flushBatch     = 5000
+	flushLease     = 5 * time.Minute
+	flushMaxRounds = 20
+)
+
+// FlushStaged loads due staged rows into ClickHouse in batched inserts and
+// deletes them only after the collector acknowledges (#402). An empty tray
+// makes no ClickHouse call, preserving the idle profile. A failed send
+// releases the leases so the next flush retries the same rows. It loops
+// until a claim comes back empty (bounded), so a post-outage backlog drains
+// in this flush instead of one batch per interval.
+func (s *Services) FlushStaged(ctx context.Context) error {
+	if s.Results == nil {
+		return nil
+	}
+	// FlushStaged must never treat a missing endpoint as an acknowledgement:
+	// clients.Results.Send returns nil for an empty endpoint (best-effort
+	// telemetry), which would delete the only copy. Fail closed instead.
+	if s.Config != nil && s.Config.OTLPEndpoint == "" {
+		return fmt.Errorf("staged check results cannot flush: OTLP_LOADER_ENDPOINT is not set")
+	}
+	for range flushMaxRounds {
+		var claimed []repository.StagedResult
+		if err := s.DB.AsSystem(ctx, func(tx pgx.Tx) (err error) {
+			claimed, err = repository.ClaimStaged(ctx, tx, flushBatch, flushLease)
+			return err
+		}); err != nil {
+			return err
 		}
-		if err := s.Results.Send(ctx, answered); err != nil {
-			// The bars miss these points; the alerting path above is intact.
-			slog.WarnContext(ctx, "check results not loaded into telemetry", "results", len(answered), "error", err)
+		if len(claimed) == 0 {
+			return nil
+		}
+		ids := make([]int64, len(claimed))
+		results := make([]CheckResult, len(claimed))
+		for i, r := range claimed {
+			ids[i] = r.ID
+			results[i] = CheckResult{TickID: r.TickID, MonitorID: r.MonitorID, OrgID: r.OrgID, Region: r.Region,
+				ScheduledAt: r.ScheduledAt, CheckedAt: r.CheckedAt, OK: r.OK, Cause: r.Cause, StatusCode: r.StatusCode,
+				DNSMs: r.DNSMs, ConnectMs: r.ConnectMs, TLSMs: r.TLSMs, TTFBMs: r.TTFBms, TotalMs: r.TotalMs,
+				CertNotAfter: r.CertNotAfter}
+		}
+		if err := s.Results.Send(ctx, results); err != nil {
+			slog.WarnContext(ctx, "staged check results not loaded into telemetry; will retry", "results", len(results), "error", err)
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if rerr := s.DB.AsSystem(rctx, func(tx pgx.Tx) error { return repository.ReleaseStaged(rctx, tx, ids) }); rerr != nil {
+				slog.WarnContext(ctx, "staged-result leases not released; they lapse on their own", "results", len(ids), "error", rerr)
+			}
+			return err
+		}
+		// Detached context: cancellation after ack must not strand rows in
+		// staging (they would re-send and double-count in ClickHouse).
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		err := s.DB.AsSystem(dctx, func(tx pgx.Tx) error { return repository.DeleteStaged(dctx, tx, ids) })
+		cancel()
+		if err != nil {
+			return fmt.Errorf("deleting flushed staged results: %w", err)
 		}
 	}
 	return nil

@@ -2,7 +2,9 @@ package telemetry
 
 import (
 	"context"
+	"log/slog"
 	"math"
+	"sort"
 	"time"
 
 	"github.com/cuesoftinc/upstat/api/query/internal/chdb"
@@ -78,6 +80,34 @@ func (s *Service) days(ctx context.Context, orgID string, ids []string, n int) (
 		tot := total[id]
 		total[id] = tally{tot.checks + t.checks, tot.passing + t.passing}
 	}
+	// Overlay staged rows (#402): flushed rows are deleted from staging, so
+	// tallies add without double-counting in the steady state. The
+	// ack/delete race window (a batch acked by ClickHouse but not yet
+	// deleted) can briefly double-count a day bucket and enter the p95
+	// sample twice; the window is milliseconds and self-corrects on delete,
+	// but a re-sent batch after a crash between ack and delete cannot be
+	// detected from aggregates alone — see staging.go. A staged-read error
+	// degrades to ClickHouse-only answers (logged) rather than failing.
+	if s.Staged != nil {
+		staged, err := s.Staged.Days(ctx, orgID, ids, first)
+		if err != nil {
+			slog.WarnContext(ctx, "staged check rows unavailable; serving flushed rows only", "error", err)
+			staged = nil
+		}
+		for _, d := range staged {
+			if byDay[d.MonitorID] == nil {
+				byDay[d.MonitorID] = map[string]tally{}
+			}
+			t := byDay[d.MonitorID][d.Day]
+			t.checks += float64(d.Checks)
+			t.passing += float64(d.Passing)
+			byDay[d.MonitorID][d.Day] = t
+			tot := total[d.MonitorID]
+			tot.checks += float64(d.Checks)
+			tot.passing += float64(d.Passing)
+			total[d.MonitorID] = tot
+		}
+	}
 	strips := map[string][]UptimeDay{}
 	overall := map[string]*float64{}
 	for _, id := range ids {
@@ -110,11 +140,43 @@ func (s *Service) History(ctx context.Context, orgID, monitorID string) (*Histor
 		return nil, err
 	}
 	h := &History{MonitorID: monitorID, Days: strips[monitorID], RecentChecks: []CheckResult{}, Uptime90dPct: overall[monitorID]}
-	for i := len(rows) - 1; i >= 0; i-- { // oldest first, for the chart
-		r := rows[i]
-		h.RecentChecks = append(h.RecentChecks, CheckResult{ID: chdb.Str(r["tick_id"]) + ":" + chdb.Str(r["region"]), MonitorID: monitorID,
+	seen := map[string]bool{}
+	type timed struct {
+		at time.Time
+		cr CheckResult
+	}
+	var merged []timed
+	for _, r := range rows {
+		id := chdb.Str(r["tick_id"]) + ":" + chdb.Str(r["region"])
+		seen[id] = true
+		merged = append(merged, timed{chdb.Time(r["checked_at"]), CheckResult{ID: id, MonitorID: monitorID,
 			Up: f(r, "ok") == 1, StatusCode: int(f(r, "status_code")), ResponseTimeMs: math.Round(f(r, "total_ms")),
-			CheckedAt: chdb.Time(r["checked_at"]), Region: chdb.Str(r["region"]), Cause: chdb.Str(r["cause"])})
+			CheckedAt: chdb.Time(r["checked_at"]), Region: chdb.Str(r["region"]), Cause: chdb.Str(r["cause"])}})
+	}
+	// Overlay staged rows (#402), deduped by tick: during the ack/delete
+	// window a row can briefly exist in both stores.
+	if s.Staged != nil {
+		staged, err := s.Staged.Recent(ctx, orgID, monitorID, s.Now().Add(-7*24*time.Hour), 50)
+		if err != nil {
+			slog.WarnContext(ctx, "staged check rows unavailable; serving flushed rows only", "error", err)
+			staged = nil
+		}
+		for _, r := range staged {
+			id := r.TickID + ":" + r.Region
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			merged = append(merged, timed{r.CheckedAt, CheckResult{ID: id, MonitorID: monitorID, Up: r.OK,
+				StatusCode: r.StatusCode, ResponseTimeMs: math.Round(r.TotalMs), CheckedAt: r.CheckedAt, Region: r.Region, Cause: r.Cause}})
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].at.Before(merged[j].at) }) // oldest first
+	if len(merged) > 50 {
+		merged = merged[len(merged)-50:]
+	}
+	for _, m := range merged {
+		h.RecentChecks = append(h.RecentChecks, m.cr)
 	}
 	return h, nil
 }
@@ -144,6 +206,47 @@ func (s *Service) Uptime(ctx context.Context, orgID string, ids []string, n int)
 	for _, r := range rows {
 		v := math.Round(f(r, "p95"))
 		p95[chdb.Str(r["monitor_id"])] = &v
+	}
+	// Merged p95 over the 24 h window (#402): fetch the raw passing samples
+	// from ClickHouse and merge the staged ones; the quantile is then a true
+	// quantile of the union. Falls back to the pre-aggregated p95 when no
+	// staged rows exist (the common case keeps one aggregate query).
+	if s.Staged != nil {
+		staged, err := s.Staged.Days(ctx, orgID, ids, s.Now().Add(-24*time.Hour))
+		if err != nil {
+			slog.WarnContext(ctx, "staged check rows unavailable; serving flushed p95 only", "error", err)
+		} else {
+			samples := map[string][]float64{}
+			for _, d := range staged {
+				samples[d.MonitorID] = append(samples[d.MonitorID], d.OKTotalMs...)
+			}
+			hasStaged := false
+			for _, vals := range samples {
+				if len(vals) > 0 {
+					hasStaged = true
+				}
+			}
+			if hasStaged {
+				raw, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, total_ms FROM check_results
+					WHERE org_id = {o:String} AND monitor_id IN {ids:Array(String)} AND scheduled_at >= {f:DateTime64(3)} AND ok`,
+					map[string]string{"o": orgID, "f": ts(s.Now().Add(-24 * time.Hour)), "ids": chdb.ArrayParam(ids)})
+				if err != nil {
+					return nil, err
+				}
+				for _, r := range raw {
+					id := chdb.Str(r["monitor_id"])
+					samples[id] = append(samples[id], f(r, "total_ms"))
+				}
+				for id, vals := range samples {
+					if len(vals) == 0 {
+						continue
+					}
+					sort.Float64s(vals)
+					v := math.Round(vals[int(0.95*float64(len(vals)-1))])
+					p95[id] = &v
+				}
+			}
+		}
 	}
 	for _, id := range ids {
 		out[id] = UptimeSummary{Days: strips[id], UptimePct: overall[id], P95Ms: p95[id]}

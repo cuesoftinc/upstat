@@ -60,11 +60,34 @@ func (p *fakeProber) Run(context.Context, string, service.RunRequest) (*service.
 	return &service.RunResponse{Steps: []model.SyntheticStepResult{{Index: 1, Kind: "http", Summary: "GET https://example.com", Status: "pass", DurationMs: 50}}}, nil
 }
 
-type fakeResults struct{ sent []service.CheckResult }
+type fakeResults struct {
+	mu    sync.Mutex
+	sent  []service.CheckResult
+	calls int
+	fail  bool
+}
 
 func (r *fakeResults) Send(_ context.Context, rs []service.CheckResult) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	if r.fail {
+		return errors.New("collector away")
+	}
 	r.sent = append(r.sent, rs...)
 	return nil
+}
+
+func (r *fakeResults) sendCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func (r *fakeResults) setFail(fail bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fail = fail
 }
 
 type fakeTelemetry struct {
@@ -136,6 +159,7 @@ func newEnv(t *testing.T) *env {
 	name := fmt.Sprintf("upstat_test_%d", rand.Int63())
 	for _, stmt := range []string{
 		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_app') THEN CREATE ROLE upstat_app LOGIN PASSWORD 'app'; END IF; END $$`,
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_query') THEN CREATE ROLE upstat_query LOGIN PASSWORD 'query'; END IF; END $$`,
 		`CREATE DATABASE ` + name + ` OWNER upstat_app`,
 	} {
 		if _, err := root.Exec(ctx, stmt); err != nil {
@@ -497,8 +521,32 @@ func TestRunChecksRelaysEachRegion(t *testing.T) {
 			missing++
 		}
 	}
-	if len(results) != 2 || missing != 1 || len(e.results.sent) != 1 {
-		t.Fatalf("results %v, telemetry %d", results, len(e.results.sent))
+	if len(results) != 2 || missing != 1 {
+		t.Fatalf("results %v", results)
+	}
+	// #402: the answered result is staged, not sent; the flush delivers it.
+	if len(e.results.sent) != 0 {
+		t.Fatalf("results sent before flush: %d", len(e.results.sent))
+	}
+	var staged int
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM check_staging WHERE monitor_id = $1`, m.ID).Scan(&staged)
+	})
+	if staged != 1 {
+		t.Fatalf("staged rows = %d; want 1", staged)
+	}
+	if err := e.s.FlushStaged(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.results.sent) != 1 {
+		t.Fatalf("telemetry after flush = %d; want 1", len(e.results.sent))
+	}
+	staged = -1
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM check_staging WHERE monitor_id = $1`, m.ID).Scan(&staged)
+	})
+	if staged != 0 {
+		t.Fatalf("staged rows after flush = %d; want 0", staged)
 	}
 	got, _ := e.s.GetMonitor(ctx, c, m.ID)
 	if got.LastCheckedAt == nil || got.LastResponseTimeMs == nil || *got.LastResponseTimeMs != 123 {
@@ -508,6 +556,72 @@ func TestRunChecksRelaysEachRegion(t *testing.T) {
 	if err := e.s.RunChecks(ctx); err != nil || len(e.prober.calls) != 0 {
 		t.Fatalf("a second pass re-ran the same slot: %v %v", err, e.prober.calls)
 	}
+}
+
+// TestFlushStagedRetainsRowsOnFailure (#402 safety): a failed send releases
+// the leases and keeps the rows staged; an empty tray sends nothing; a
+// successful flush delivers once and empties the tray.
+func TestFlushStagedRetainsRowsOnFailure(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("Homepage"), Target: ptr("https://example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE monitors SET next_run_at = now() - interval '5 seconds'`)
+		return err
+	})
+	if err := e.s.RunChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	countStaged := func() int {
+		var n int
+		_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT count(*) FROM check_staging WHERE monitor_id = $1`, m.ID).Scan(&n)
+		})
+		return n
+	}
+	// Both regions answered (no failures): 2 staged rows. RunChecks' own
+	// maybeFlush may already have flushed them (interval zero in tests
+	// means first-call due); flush explicitly to a known state.
+	_ = e.s.FlushStaged(ctx)
+	if got := countStaged(); got != 0 {
+		t.Fatalf("staged after first flush = %d; want 0", got)
+	}
+	// Stage another pass.
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE monitors SET next_run_at = now() - interval '5 seconds'`)
+		return err
+	})
+	if err := e.s.RunChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := e.results.sendCalls()
+	e.results.setFail(true)
+	if err := e.s.FlushStaged(ctx); err == nil {
+		t.Fatal("flush with a failing collector must error")
+	}
+	if got := countStaged(); got == 0 {
+		t.Fatal("rows were deleted after a failed flush; want retained for retry")
+	}
+	e.results.setFail(false)
+	if err := e.s.FlushStaged(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := countStaged(); got != 0 {
+		t.Fatalf("staged after retry = %d; want 0", got)
+	}
+	// Empty tray: no further Send calls.
+	calls := e.results.sendCalls()
+	if err := e.s.FlushStaged(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.results.sendCalls(); got != calls {
+		t.Fatalf("empty-tray flush called Send: calls %d -> %d", calls, got)
+	}
+	_ = before
 }
 
 func transition(m *model.Monitor, org string, seq int, from, to string) json.RawMessage {

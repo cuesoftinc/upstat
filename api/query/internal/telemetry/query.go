@@ -25,6 +25,9 @@ type Service struct {
 	CH       Reader
 	Monitors func(orgID string) map[string]string
 	Now      func() time.Time
+	// Staged overlays not-yet-flushed check results from Postgres (#402);
+	// nil disables the overlay (ClickHouse-only answers).
+	Staged StagedReader
 }
 
 // MaxRange is the longest window any read accepts (api.md §3.3).

@@ -214,6 +214,8 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123/?database=upstat
       CLICKHOUSE_QUERY_USER: query_ro
       CLICKHOUSE_QUERY_PASSWORD: query_ro
+      # Narrow read-only Postgres reader for staged check rows (#402).
+      DATABASE_URL: postgres://upstat_query:${QUERY_DB_PASSWORD:-upstat_query}@postgres:5432/upstat?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-me-0123456789ab}
       SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-upstat_session}
       WEB_URL: ${WEB_URL:-http://localhost:3000}

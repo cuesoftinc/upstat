@@ -214,6 +214,14 @@ every service:
 The row policies (migration `0003`, S-9) are written against
 `CLICKHOUSE_QUERY_USER`, so common needs that name too.
 
+Postgres staging (#402): `api/query` optionally reads not-yet-flushed check
+results from Postgres as the narrow `upstat_query` role (migration
+`0004_check_staging.sql`: `SELECT` on `check_staging` only, FORCE RLS,
+per-request org scoping). Configure with `DATABASE_URL` (provisioned by the
+secrets manager / IaC alongside the ClickHouse users above); unset keeps
+ClickHouse-only answers. `api/common` flushes staged rows in one batched
+insert every `CHECK_FLUSH_INTERVAL` (default `15m`).
+
 ## 6. Self-host
 
 - **Compose** (`docker-compose.yml`): every service runs all the time
