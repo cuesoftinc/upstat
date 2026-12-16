@@ -10,7 +10,6 @@ import { env } from "@/config/env";
 
 /** ISR window, kept in step with the API's max-age=30 (§6.7). */
 export const revalidate = 30;
-/** No slugs are known at build time; pages are generated on first visit and then cached (ISR). */
 
 /**
  * ISR: no slugs are known at build time, so pages are generated on first
