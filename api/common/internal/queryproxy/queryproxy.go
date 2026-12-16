@@ -92,7 +92,10 @@ func New(target string, next http.Handler) Handler {
 	}
 	h.parsed = parsed
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 30 * time.Second
+	// Above api/query's own bounds (10s ClickHouse max_execution_time
+	// inside a 30s client timeout, chdb.go) so a slow read surfaces
+	// query's 504 instead of this proxy's 502.
+	transport.ResponseHeaderTimeout = 45 * time.Second
 	h.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(parsed)

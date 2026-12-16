@@ -123,6 +123,9 @@ func run() error {
 	signer := gcpauth.New()
 	s := service.New(db, blobs, cfg, clients.NewProber(cfg.Probes, signer, cfg.InternalToken),
 		clients.NewQuery(cfg.QueryURL, signer, cfg.InternalToken), clients.NewResults(cfg.OTLPEndpoint, signer))
+	if cfg.VerificationSecret == "" {
+		s.VerificationSecret = authCfg.SessionSecret
+	}
 	limiter := ratelimit.New(cfg.Redis)
 	defer limiter.Close()
 	var redisOpts *cache.RedisOptions

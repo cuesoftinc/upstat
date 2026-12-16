@@ -8,11 +8,13 @@ import { AlertRuleCard } from "@/components/ui/AlertRuleCard";
 import { Button } from "@/components/ui/Button";
 import { RequestError } from "@/components/ui/RequestError";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { VerifyChannelModal } from "@/components/ui/VerifyChannelModal";
 import type { AlertEvent, AlertRule } from "@/models";
 import {
   MONITOR_STATE_GROUPS,
   groupRulesByState,
   useAlertsController,
+  useChannelVerification,
   useRuleTest,
 } from "@/controllers/alerts";
 import { clsx } from "clsx";
@@ -27,6 +29,7 @@ import { ReplayPanel } from "../replay-panel";
 export default function MonitorsPage() {
   const router = useRouter();
   const ctrl = useAlertsController();
+  const verification = useChannelVerification(ctrl);
   // reactive search params — reading window.location races client navigation
   const searchParams = useSearchParams();
   const ruleParam = searchParams.get("rule");
@@ -240,7 +243,7 @@ export default function MonitorsPage() {
                       channel={channel}
                       onVerify={
                         channel.health === "unverified"
-                          ? () => void ctrl.verifyChannel(channel.id)
+                          ? () => void verification.start(channel)
                           : undefined
                       }
                       onDelete={() => void ctrl.removeChannel(channel.id)}
@@ -366,6 +369,19 @@ export default function MonitorsPage() {
         }
         initialSev={declareFrom?.sev === "sev1" ? "1" : "2"}
       />
+      {verification.state && (
+        <VerifyChannelModal
+          open
+          target={verification.state.channel.target}
+          mode={verification.state.mode}
+          busy={verification.state.busy}
+          error={verification.state.error}
+          notice={verification.state.notice}
+          onSubmit={(code) => void verification.submit(code)}
+          onResend={() => void verification.resend()}
+          onClose={verification.cancel}
+        />
+      )}
     </div>
   );
 }

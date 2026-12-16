@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Enter the emailed six-digit code in the app to verify email channels.
+- Email alert channels require a one-time six-digit code, with a 15-minute expiry and three attempts, before they can be used (#368).
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).
 - Dependabot updates the two Go modules together in one grouped PR, so an api/common bump no longer breaks api/query's build (#441).
 - Backend rebuilt on the system design: common, query, gateway, analytics.
@@ -175,6 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Release deploys also retry while the region is out of CPU quota.
 - A failed probe deploy in one region no longer cancels the other region.
+- The dashboards, incidents, SLOs and Settings pages now show an error with a retry (and a no-access message on a 403) when a request fails, instead of an empty state or a loading skeleton that never ends, with a test for each page (#416).
+- The telemetry pages' error states are covered by a test for each page (#415).
 - The logs, metrics, traces, services and RUM pages now show an error with a retry (and a no-access message on a 403) when a request fails, instead of the empty or onboarding state or a loading skeleton that never ends (#415).
 - The monitors, uptime and synthetic check pages now show an error with a retry (and a no-access message on a 403) when a request fails, instead of an empty list or a loading skeleton that never ends (#414).
 - A render error in a page now shows a branded error page with Try again and Dashboard links (#435).
