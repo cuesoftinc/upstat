@@ -229,7 +229,7 @@ func (s *Services) runDueSynthetics(ctx context.Context) error {
 	// when it lapses.
 	done := make([]repository.DueSynthetic, 0, len(due))
 	for _, d := range due {
-		if _, err := s.runSynthetic(ctx, d.Check); err != nil {
+		if _, err := s.runSynthetic(ctx, d.Check, true); err != nil {
 			slog.WarnContext(ctx, "synthetic run failed", "check_id", d.Check.ID, "error", err)
 			continue
 		}

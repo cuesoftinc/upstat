@@ -538,12 +538,7 @@ func TestSyntheticFailuresAlertAtThresholdAndRecover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runNow := func(status string) {
-		e.prober.setRunStatus(status)
-		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
+	runNow := func(status string) { e.scheduledRun(t, c, check.ID, status) }
 	countEvents := func() int {
 		return e.count(t, `SELECT count(*) FROM outbox WHERE event = $1`, bus.EventSyntheticTransition)
 	}
@@ -619,10 +614,7 @@ func TestSyntheticManualFlow(t *testing.T) {
 	}
 	t.Logf("created check %s status=%s", check.ID, check.Status)
 	run := func(status string) {
-		e.prober.setRunStatus(status)
-		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
-			t.Fatal(err)
-		}
+		e.scheduledRun(t, c, check.ID, status)
 		got, _ := e.s.GetSynthetic(ctx, c, check.ID)
 		t.Logf("run %s -> check status %s", status, got.Status)
 	}
@@ -659,6 +651,87 @@ func TestSyntheticManualFlow(t *testing.T) {
 	t.Logf("incident %s resolved", inc.Key)
 }
 
+// scheduledRun runs one check once on the scheduled path (the path that
+// alerts); manual RunSyntheticNow runs never alert.
+func (e *env) scheduledRun(t *testing.T, c *service.Caller, checkID, status string) {
+	t.Helper()
+	e.prober.setRunStatus(status)
+	check, err := e.s.GetSynthetic(context.Background(), c, checkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.RunSyntheticScheduled(context.Background(), *check); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteDownSyntheticResolvesIncident(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	check, err := e.s.CreateSynthetic(ctx, c, service.SyntheticInput{Name: ptr("Checkout flow"), Kind: ptr("multi_step"), IntervalSeconds: ptr(300),
+		Steps: &[]service.StepInput{{Kind: "http", Method: "GET", URL: "https://example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		e.scheduledRun(t, c, check.ID, "fail")
+	}
+	var payload []byte
+	if err := e.db.Pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE event = $1 ORDER BY id LIMIT 1`, bus.EventSyntheticTransition).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.OnSyntheticTransition(ctx, payload); err != nil {
+		t.Fatal(err)
+	}
+	incidents, _ := e.s.ListIncidents(ctx, c)
+	if len(incidents) != 1 || incidents[0].Status != "investigating" {
+		t.Fatalf("incidents %+v", incidents)
+	}
+	if err := e.s.DeleteSynthetic(ctx, c, check.ID); err != nil {
+		t.Fatal(err)
+	}
+	inc, _ := e.s.GetIncident(ctx, c, incidents[0].ID)
+	if inc.Status != "resolved" {
+		t.Fatalf("incident after delete: %+v", inc)
+	}
+	tl, _ := e.s.Timeline(ctx, c, inc.ID)
+	if len(tl) == 0 || tl[len(tl)-1].Body == "" {
+		t.Fatalf("timeline %+v", tl)
+	}
+}
+
+func TestSyntheticManualRunsDoNotAlert(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	check, err := e.s.CreateSynthetic(ctx, c, service.SyntheticInput{Name: ptr("Checkout flow"), Kind: ptr("multi_step"), IntervalSeconds: ptr(300),
+		Steps: &[]service.StepInput{{Kind: "http", Method: "GET", URL: "https://example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three manual "Run once" failures must not transition or alert.
+	for range 3 {
+		e.prober.setRunStatus("fail")
+		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := e.count(t, `SELECT count(*) FROM outbox WHERE event = $1`, bus.EventSyntheticTransition); n != 0 {
+		t.Fatalf("manual runs produced %d transitions, want 0", n)
+	}
+	if got, _ := e.s.GetSynthetic(ctx, c, check.ID); got.Status != "pending" {
+		t.Fatalf("manual runs changed status: %+v", got)
+	}
+	// Scheduled failures still alert at the threshold.
+	for range 3 {
+		e.scheduledRun(t, c, check.ID, "fail")
+	}
+	if n := e.count(t, `SELECT count(*) FROM outbox WHERE event = $1`, bus.EventSyntheticTransition); n != 1 {
+		t.Fatalf("scheduled runs produced %d transitions, want 1", n)
+	}
+}
+
 func TestSyntheticRuleRequiresCheckSelection(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -691,17 +764,11 @@ func TestSyntheticOutOfOrderTransitionIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Produce down (seq 1) then up (seq 2) via runs, as the producer does.
+	// Produce down (seq 1) then up (seq 2) via scheduled runs, as the producer does.
 	for range 3 {
-		e.prober.setRunStatus("fail")
-		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
-			t.Fatal(err)
-		}
+		e.scheduledRun(t, c, check.ID, "fail")
 	}
-	e.prober.setRunStatus("pass")
-	if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
-		t.Fatal(err)
-	}
+	e.scheduledRun(t, c, check.ID, "pass")
 	// Deliver the newer up first, then replay the older down: seq 1 is stale.
 	var upPayload []byte
 	if err := e.db.Pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE event = $1 ORDER BY id DESC LIMIT 1`, bus.EventSyntheticTransition).Scan(&upPayload); err != nil {

@@ -176,6 +176,15 @@ func (s *Services) UpdateSynthetic(ctx context.Context, c *Caller, id string, in
 
 func (s *Services) DeleteSynthetic(ctx context.Context, c *Caller, id string) error {
 	return s.inOrg(ctx, c, "member", func(tx pgx.Tx) error {
+		check, err := repository.GetSynthetic(ctx, tx, id)
+		if err != nil {
+			return orNotFound(err, "check")
+		}
+		// Resolve before the delete nulls synthetic_check_id (ON DELETE SET
+		// NULL), so a down check's auto-incident never orphans open.
+		if err := s.closeSyntheticIncident(ctx, tx, id, check.Name+" deleted"); err != nil {
+			return err
+		}
 		return orNotFound(repository.DeleteSynthetic(ctx, tx, id), "check")
 	})
 }
@@ -202,6 +211,12 @@ func (s *Services) GetRun(ctx context.Context, c *Caller, id, runID string) (*mo
 	return out, err
 }
 
+// RunSyntheticScheduled runs a check as the scheduler would; exported for
+// tests and the internal smoke harness.
+func (s *Services) RunSyntheticScheduled(ctx context.Context, check model.SyntheticCheck) (*model.SyntheticRun, error) {
+	return s.runSynthetic(ctx, check, true)
+}
+
 // RunSyntheticNow runs a check once, now (the builder's "Run once").
 func (s *Services) RunSyntheticNow(ctx context.Context, c *Caller, id string) (*model.SyntheticRun, error) {
 	check, err := s.GetSynthetic(ctx, c, id)
@@ -212,10 +227,10 @@ func (s *Services) RunSyntheticNow(ctx context.Context, c *Caller, id string) (*
 		return nil, err
 	}
 	check.OrgID = c.OrgID
-	return s.runSynthetic(ctx, *check)
+	return s.runSynthetic(ctx, *check, false)
 }
 
-func (s *Services) runSynthetic(ctx context.Context, check model.SyntheticCheck) (*model.SyntheticRun, error) {
+func (s *Services) runSynthetic(ctx context.Context, check model.SyntheticCheck, scheduled bool) (*model.SyntheticRun, error) {
 	regions := s.Config.Regions()
 	if len(regions) == 0 {
 		return nil, &Error{Status: 503, Code: "unavailable", Message: "no probe region is configured"}
@@ -246,6 +261,9 @@ func (s *Services) runSynthetic(ctx context.Context, check model.SyntheticCheck)
 		out, err = repository.InsertRun(ctx, tx, check.OrgID, run)
 		if err != nil {
 			return err
+		}
+		if !scheduled {
+			return nil // manual "Run once" is diagnostics, never alerting input
 		}
 		return s.recordSyntheticOutcome(ctx, tx, check, run, started)
 	})
