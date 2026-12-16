@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from "react";
 import { alertsRepo } from "@/models/repositories";
+import { ApiError } from "@/models";
 import type { AlertChannel, AlertRule, RuleTestResult } from "@/models";
 import { useRequest } from "./use-request";
 
@@ -109,18 +110,215 @@ export function useAlertsController() {
     [channels],
   );
 
+  /** Email channels: submit the mailed code, then reload so the pill flips. */
+  const confirmChannel = useCallback(
+    async (id: string, code: string) => {
+      await alertsRepo.confirmChannelVerification(id, code);
+      await channels.reload();
+    },
+    [channels],
+  );
+
   return {
     channels,
     rules,
     feed,
     createChannel,
     verifyChannel,
+    confirmChannel,
     removeChannel,
     createRule,
     updateRule,
     removeRule,
     testRule,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Email channel verification — the 6-digit code entry (#517)           */
+/* ------------------------------------------------------------------ */
+
+/** Wrong codes allowed per mailed code (API contract: 3, then 409). */
+export const CODE_ATTEMPTS = 3;
+const CODE_PATTERN = /^[0-9]{6}$/;
+
+export type ConfirmFailure =
+  /** 422 invalid_code — keep the entry open. */
+  | { kind: "invalid_code"; message: string }
+  /** 409 — the code is gone; close the entry and offer a new one. */
+  | { kind: "restart"; message: string }
+  /** 429 — too many requests; surface the server's message. */
+  | { kind: "rate_limited"; message: string }
+  /** 403 / 404 / anything else — the API's own envelope message. */
+  | { kind: "error"; message: string };
+
+const RESTART_COPY: Record<string, string> = {
+  code_expired: "This code has expired. Request a new code.",
+  attempts_exhausted: "Too many incorrect codes. Request a new code.",
+  code_not_requested: "No code has been requested yet. Request a new code.",
+};
+
+function sentence(message: string): string {
+  const text = message.trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/** Maps a failed verify/confirm call onto the entry's next step. */
+export function describeConfirmFailure(error: unknown): ConfirmFailure {
+  if (error instanceof ApiError) {
+    if (error.status === 422 && error.code === "invalid_code") {
+      return { kind: "invalid_code", message: "Incorrect code." };
+    }
+    if (error.status === 409) {
+      return {
+        kind: "restart",
+        message:
+          RESTART_COPY[error.code] ??
+          "This code can no longer be used. Request a new code.",
+      };
+    }
+    if (error.status === 429) {
+      return {
+        kind: "rate_limited",
+        message:
+          sentence(error.message) || "Too many requests. Try again later.",
+      };
+    }
+    return { kind: "error", message: sentence(error.message) };
+  }
+  return {
+    kind: "error",
+    message:
+      error instanceof Error
+        ? sentence(error.message)
+        : "Something went wrong.",
+  };
+}
+
+export interface ChannelVerificationState {
+  channel: AlertChannel;
+  /** entry: code input shown · restart: code unusable, offer a new one. */
+  mode: "entry" | "restart";
+  /** A send or confirm request is in flight. */
+  busy: boolean;
+  error: string | null;
+  notice: string | null;
+  /** Wrong guesses left on the current code; null when unknown. */
+  attemptsLeft: number | null;
+}
+
+/**
+ * Verify flow for one channel at a time. Webhooks keep the one-click test;
+ * email channels send a code, then collect it in a dialog (state here, the
+ * view only renders it).
+ */
+export function useChannelVerification(
+  api: Pick<
+    ReturnType<typeof useAlertsController>,
+    "verifyChannel" | "confirmChannel"
+  >,
+) {
+  const { verifyChannel, confirmChannel } = api;
+  const [state, setState] = useState<ChannelVerificationState | null>(null);
+
+  const patch = useCallback(
+    (next: Partial<ChannelVerificationState>) =>
+      setState((cur) => (cur ? { ...cur, ...next } : cur)),
+    [],
+  );
+
+  const sendCode = useCallback(
+    async (channel: AlertChannel, initial: boolean) => {
+      patch({ busy: true, error: null, notice: null });
+      try {
+        await verifyChannel(channel.id);
+        patch({
+          mode: "entry",
+          busy: false,
+          notice: `We emailed a 6-digit code to ${channel.target}. It expires in 15 minutes.`,
+          attemptsLeft: CODE_ATTEMPTS,
+        });
+      } catch (e) {
+        const failure = describeConfirmFailure(e);
+        if (failure.kind === "rate_limited" && initial) {
+          // a code was mailed recently: let the user type it in
+          patch({
+            mode: "entry",
+            busy: false,
+            notice:
+              "A code was sent recently. Enter it below, or request a new one later.",
+            attemptsLeft: null,
+          });
+        } else if (failure.kind === "rate_limited") {
+          patch({ busy: false, error: failure.message });
+        } else {
+          patch({ mode: "restart", busy: false, error: failure.message });
+        }
+      }
+    },
+    [verifyChannel, patch],
+  );
+
+  const start = useCallback(
+    async (channel: AlertChannel) => {
+      if (channel.kind !== "email") {
+        await verifyChannel(channel.id);
+        return;
+      }
+      setState({
+        channel,
+        mode: "entry",
+        busy: true,
+        error: null,
+        notice: null,
+        attemptsLeft: null,
+      });
+      await sendCode(channel, true);
+    },
+    [verifyChannel, sendCode],
+  );
+
+  const resend = useCallback(async () => {
+    if (state) await sendCode(state.channel, false);
+  }, [state, sendCode]);
+
+  const submit = useCallback(
+    async (code: string) => {
+      if (!state) return;
+      if (!CODE_PATTERN.test(code)) {
+        patch({ error: "Enter the 6-digit code." });
+        return;
+      }
+      patch({ busy: true, error: null });
+      try {
+        await confirmChannel(state.channel.id, code);
+        setState(null);
+      } catch (e) {
+        const failure = describeConfirmFailure(e);
+        if (failure.kind === "invalid_code") {
+          const left =
+            state.attemptsLeft === null ? null : state.attemptsLeft - 1;
+          patch({
+            busy: false,
+            attemptsLeft: left,
+            error:
+              left === null
+                ? failure.message
+                : `${failure.message} ${left} ${left === 1 ? "attempt" : "attempts"} left.`,
+          });
+        } else if (failure.kind === "restart") {
+          patch({ mode: "restart", busy: false, error: failure.message });
+        } else {
+          patch({ busy: false, error: failure.message });
+        }
+      }
+    },
+    [state, confirmChannel, patch],
+  );
+
+  const cancel = useCallback(() => setState(null), []);
+
+  return { state, start, submit, resend, cancel };
 }
 
 /** Single rule + MI-9 test replay (trigger bands, would-have-fired markers). */
