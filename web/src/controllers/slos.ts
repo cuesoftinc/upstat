@@ -23,7 +23,7 @@ export function burnRuleInputs(slo: Slo): BurnRuleInput[] {
     name: `${slo.name} ${w.label}`,
     signal: "slo_burn",
     query: { v: 1, filters: { op: "and", terms: [] }, agg: [], step: "auto" },
-    query_string: `slo:${slo.id} | burn_rate()`,
+    query_string: slo.id,
     thresholds: { warn: null, crit: w.crit, window: w.window },
     notify: {
       channel_ids: [],

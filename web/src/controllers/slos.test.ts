@@ -24,7 +24,8 @@ describe("#386 SLO card burn-rate monitors (SRE defaults)", () => {
     expect(slow.name).toBe("Checkout availability slow burn");
     expect(slow.signal).toBe("slo_burn");
     expect(slow.thresholds).toEqual({ warn: null, crit: 6, window: "24h" });
-    expect(fast.query_string).toBe("slo:slo_1 | burn_rate()");
+    expect(fast.query_string).toBe("slo_1");
+    expect(slow.query_string).toBe("slo_1");
   });
 
   it("creates both rules through the alerts repository", async () => {
