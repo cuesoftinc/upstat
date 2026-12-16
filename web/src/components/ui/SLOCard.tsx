@@ -3,10 +3,13 @@
 import { clsx } from "clsx";
 import { Flame } from "lucide-react";
 import type { Slo } from "@/models";
+import { Button } from "@/components/ui/Button";
 
 export interface SLOCardProps {
   slo: Slo;
   className?: string;
+  /** When set, the card offers "Create burn-rate monitors" (#386). */
+  onCreateBurnRules?: (slo: Slo) => void;
 }
 
 /** "3d" style age for the exhausted caption. */
@@ -37,7 +40,7 @@ function stateCaption(slo: Slo): string {
  * `flame` — §8.1 ratifies flame for burn-rate (the master's zap is the
  * design-side fix).
  */
-export function SLOCard({ slo, className }: SLOCardProps) {
+export function SLOCard({ slo, className, onCreateBurnRules }: SLOCardProps) {
   const budget = Math.max(0, Math.min(100, slo.budget_remaining_pct));
   return (
     <div
@@ -102,6 +105,18 @@ export function SLOCard({ slo, className }: SLOCardProps) {
       <span className="text-[12px] tabular-nums text-text-2">
         {stateCaption(slo)}
       </span>
+
+      {onCreateBurnRules && (
+        <Button
+          kind="quiet"
+          size="sm"
+          className="self-start"
+          onClick={() => onCreateBurnRules(slo)}
+          data-testid="create-burn-rules"
+        >
+          Create burn-rate monitors
+        </Button>
+      )}
     </div>
   );
 }
