@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/TimeseriesPanel";
 import { TopList } from "@/components/ui/TopList";
 import type { Series, Widget } from "@/models";
-import { monitorPillStatus } from "@/controllers/monitors";
+import { monitorPillStatus } from "@/controllers/monitor-status";
 import { seriesToHeatmap, useWidgetData } from "@/controllers/widgets";
 
 function lastValue(series: Series | undefined): number {
