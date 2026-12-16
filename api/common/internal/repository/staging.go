@@ -146,28 +146,28 @@ func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) 
 		org, monitor string
 		bucket       time.Time
 	}
-	aggs := map[aggKey]*[2]int64{}
+	type aggRow struct{ checks, passing int64 }
+	aggs := map[aggKey]aggRow{}
 	var maxChecked time.Time
 	for _, r := range rows {
 		if r.CheckedAt.After(maxChecked) {
 			maxChecked = r.CheckedAt
 		}
-		k := aggKey{r.OrgID, r.MonitorID, r.ScheduledAt.UTC().Truncate(time.Hour)}
+		k := aggKey{r.OrgID, r.MonitorID, r.ScheduledAt.UTC().Truncate(time.Minute)}
 		a := aggs[k]
-		if a == nil {
-			a = &[2]int64{}
-			aggs[k] = a
-		}
-		a[0]++
+		a.checks++
 		if r.OK {
-			a[1]++
+			a.passing++
 		}
+		aggs[k] = a
 	}
 	for k, a := range aggs {
-		if _, err := tx.Exec(ctx, `INSERT INTO check_agg_hourly (org_id, monitor_id, bucket, checks, passing)
+		if _, err := tx.Exec(ctx, `INSERT INTO check_agg_minute (org_id, monitor_id, bucket, checks, passing)
 			VALUES ($1,$2,$3,$4,$5)
-			ON CONFLICT (org_id, monitor_id, bucket) DO UPDATE SET checks = check_agg_hourly.checks + EXCLUDED.checks, passing = check_agg_hourly.passing + EXCLUDED.passing`,
-			k.org, k.monitor, k.bucket, a[0], a[1]); err != nil {
+			ON CONFLICT (org_id, monitor_id, bucket) DO UPDATE SET
+				checks = check_agg_minute.checks + EXCLUDED.checks,
+				passing = check_agg_minute.passing + EXCLUDED.passing`,
+			k.org, k.monitor, k.bucket, a.checks, a.passing); err != nil {
 			return err
 		}
 	}
@@ -214,17 +214,19 @@ func Watermarks(ctx context.Context, tx pgx.Tx, orgID string) (map[string]time.T
 	return out, rows.Err()
 }
 
-// CheckCounts sums hourly aggregates for one monitor over [from, to).
+// CheckCounts sums minute aggregates for one monitor over [from, to).
+// Minute buckets match the scheduler's tick, so a partially covered edge
+// minute misstates the window by at most one tick (#404 review B-1).
 func CheckCounts(ctx context.Context, tx pgx.Tx, orgID, monitorID string, from, to time.Time) (checks, passing int64, err error) {
-	err = tx.QueryRow(ctx, `SELECT coalesce(sum(checks),0), coalesce(sum(passing),0) FROM check_agg_hourly
-		WHERE org_id = $1 AND monitor_id = $2 AND bucket >= $3 AND bucket < $4`, orgID, monitorID, from, to).Scan(&checks, &passing)
+	err = tx.QueryRow(ctx, `SELECT coalesce(sum(checks),0), coalesce(sum(passing),0) FROM check_agg_minute
+		WHERE org_id = $1 AND monitor_id = $2 AND bucket >= $3 AND bucket < $4`, orgID, monitorID, from.UTC(), to.UTC()).Scan(&checks, &passing)
 	return checks, passing, err
 }
 
-// PruneCheckAggregates deletes hourly buckets older than the retention
-// (90 days, matching check_results TTL) so SLI windows stay bounded (#404).
+// PruneCheckAggregates deletes buckets older than the retention (90 days,
+// matching check_results TTL) so SLI windows stay bounded (#404).
 func PruneCheckAggregates(ctx context.Context, tx pgx.Tx, olderThan time.Duration) (int64, error) {
-	tag, err := tx.Exec(ctx, `DELETE FROM check_agg_hourly WHERE bucket < now() - make_interval(secs => $1)`, olderThan.Seconds())
+	tag, err := tx.Exec(ctx, `DELETE FROM check_agg_minute WHERE bucket < now() - make_interval(secs => $1)`, olderThan.Seconds())
 	if err != nil {
 		return 0, err
 	}

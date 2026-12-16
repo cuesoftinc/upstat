@@ -12,12 +12,12 @@ import (
 
 // IngestReads is api/common's internal read surface for analytics (#404):
 // ingest watermarks and check SLI counts from Postgres, so SLO/rule passes
-// for quiet orgs make zero ClickHouse calls. Guarded by INTERNAL_TOKEN
-// (X-Internal-Token), the same shared secret analytics uses for api/query
-// off Cloud Run; on Cloud Run the Google ID-token verifier used by the
-// jobs handler applies instead when a token is configured there — this
-// handler accepts either the shared token or leaves authorization to the
-// network policy on Cloud Run (the jobs guard remains the scheduler path).
+// for quiet orgs make zero ClickHouse calls. Guarded by a constant-time
+// X-Internal-Token shared secret; the handler returns 503 when no token is
+// configured (fail closed). On Cloud Run the analytics→common call must
+// carry that shared token too — Google ID tokens are not verified here, and
+// the analytics client fails open to querying with a loud warning if it has
+// no token (documented residual in the #404 record).
 type IngestReads struct {
 	Token       string
 	Watermarks  func(ctx context.Context, orgID string) (map[string]time.Time, error)

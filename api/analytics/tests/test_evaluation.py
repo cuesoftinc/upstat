@@ -277,6 +277,35 @@ async def test_failed_query_retries_next_pass(config, state, published, clock):
     assert [m["state"] for m in published.of(bus.RULE_EVALUATED)] == ["alert"]
 
 
+async def test_watermark_fetch_failure_fails_open(config, state, published, clock):
+    """#404 review: a broken watermark read must not suppress queries."""
+    error_rule(config)
+    q = QuietOrgQuery({"*": 12})
+
+    async def broken_watermarks(org_id):
+        raise RuntimeError("common unavailable")
+
+    q.watermarks = broken_watermarks
+    await Evaluation(config, state, q, published, FakeNotifier(), clock).run()
+    assert [m["state"] for m in published.of(bus.RULE_EVALUATED)] == ["alert"]
+
+
+async def test_check_sli_postgres_failure_falls_back_to_clickhouse(config, state, published, clock):
+    """#404 review: a failed Postgres aggregate read logs and falls back."""
+    config.slos = {SLO: {"id": SLO, "org_id": ORG, "name": "Homepage", "sli_source": "check", "target": 99.0, "window": "30d",
+                         "monitor_id": "5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e", "query": "", "state": "healthy"}}
+    q = QuietOrgQuery({"check:5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e status:up | count()": 99,
+                       "check:5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e | count()": 100})
+
+    async def broken_count(*args):
+        raise RuntimeError("postgres unavailable")
+
+    q.check_counts = broken_count
+    await Evaluation(config, state, q, published, FakeNotifier(), clock).run()
+    [s] = published.of(bus.SLO_EVALUATED)
+    assert s["current"] == 99.0 and len(q.calls) == 4  # 30d + 1h windows, both fell back
+
+
 async def test_quiet_latency_slo_makes_no_clickhouse_calls(config, state, published, clock):
     """#404: a latency SLO for a quiet org skips ClickHouse entirely."""
     config.slos = {SLO: {"id": SLO, "org_id": ORG, "name": "API latency", "sli_source": "latency", "target": 99.0, "window": "30d",

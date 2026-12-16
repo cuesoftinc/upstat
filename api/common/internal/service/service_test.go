@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/cuesoftinc/upstat/api/common/internal/auth"
 	"github.com/cuesoftinc/upstat/api/common/internal/config"
+	"github.com/cuesoftinc/upstat/api/common/internal/handler"
 	"github.com/cuesoftinc/upstat/api/common/internal/model"
 	"github.com/cuesoftinc/upstat/api/common/internal/outbox"
 	"github.com/cuesoftinc/upstat/api/common/internal/repository"
@@ -145,6 +148,7 @@ type env struct {
 	prober    *fakeProber
 	results   *fakeResults
 	telemetry *fakeTelemetry
+	publicURL string
 }
 
 func newEnv(t *testing.T) *env {
@@ -192,7 +196,7 @@ func newEnv(t *testing.T) *env {
 	results := &fakeResults{}
 	cfg := &config.Config{Probes: map[string]string{"us-central1": "http://p1", "us-east4": "http://p2"}, MonitorCapPerOrg: 5, OTLPEndpoint: "http://collector"}
 	telemetry := &fakeTelemetry{hasData: true}
-	return &env{s: service.New(db, blobs, cfg, prober, telemetry, results), db: db, blobs: blobs, prober: prober, results: results, telemetry: telemetry}
+	return &env{s: service.New(db, blobs, cfg, prober, telemetry, results), db: db, blobs: blobs, prober: prober, results: results, telemetry: telemetry, publicURL: url}
 }
 
 // signIn creates a user and returns them as a caller with their active org.
@@ -244,6 +248,89 @@ func code(err error) string {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// #404 review: minute-bucket aggregates + staged overlay must use [from,to).
+// Runs against real Postgres via TEST_DATABASE_URL in CI; skips locally.
+func TestCheckSLICountsMinuteWindowAndStagedOverlay(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "sli@example.com", "SLIco")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("Homepage"), Target: ptr("https://example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	rows := []repository.StagedResult{
+		{TickID: "t1", MonitorID: m.ID, OrgID: c.OrgID, Region: "us-central1", ScheduledAt: base, CheckedAt: base.Add(time.Second), OK: true},
+		{TickID: "t2", MonitorID: m.ID, OrgID: c.OrgID, Region: "us-central1", ScheduledAt: base, CheckedAt: base.Add(time.Second), OK: false},
+		{TickID: "t3", MonitorID: m.ID, OrgID: c.OrgID, Region: "us-central1", ScheduledAt: base.Add(2 * time.Minute), CheckedAt: base.Add(2 * time.Minute), OK: true},
+	}
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error { return repository.RecordFlushAggregates(ctx, tx, rows[:2]) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error { return repository.StageResults(ctx, tx, rows[2:]) }); err != nil {
+		t.Fatal(err)
+	}
+	checks, passing, err := e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base, base.Add(3*time.Minute))
+	if err != nil || checks != 3 || passing != 2 {
+		t.Fatalf("overlay = %d/%d (err %v), want 3/2", passing, checks, err)
+	}
+	// [from,to) excludes a minute bucket whose start is before `from`, so a
+	// check inside that minute but after `from` is missed (<=1 min boundary
+	// skew, bounded by the 60s scheduler tick). This is the documented
+	// residual for B-1: far smaller than the hourly version's up-to-1h skew.
+	checks, passing, err = e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base.Add(30*time.Second), base.Add(3*time.Minute))
+	if err != nil || checks != 1 || passing != 1 {
+		t.Fatalf("unaligned from = %d/%d (err %v), want 1/1", passing, checks, err)
+	}
+	checks, passing, err = e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base, base.Add(2*time.Minute))
+	if err != nil || checks != 2 || passing != 1 {
+		t.Fatalf("exclusive to = %d/%d (err %v), want 1/2", passing, checks, err)
+	}
+	wm, err := e.s.IngestWatermarks(ctx, c.OrgID)
+	if err != nil || !wm["checks"].Equal(base.Add(time.Second)) {
+		t.Fatalf("checks watermark = %v (err %v), want %v", wm, err, base.Add(time.Second))
+	}
+}
+
+func TestIngestReadsHandlerAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name, token, header, want string
+		status                    int
+	}{
+		{"unset token", "", "", "sso_unavailable", 503},
+		{"missing token", "secret", "", "unauthorized", 401},
+		{"wrong token", "secret", "wrong", "unauthorized", 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			(handler.IngestReads{Token: tc.token}).Register(mux)
+			req := httptest.NewRequest("GET", "/internal/v1/ingest-watermarks?org_id=x", nil)
+			if tc.header != "" {
+				req.Header.Set("X-Internal-Token", tc.header)
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
+				t.Fatalf("status %d body %s, want %d %s", w.Code, w.Body.String(), tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestIngestReadsRejectsBadShape(t *testing.T) {
+	mux := http.NewServeMux()
+	(handler.IngestReads{Token: "secret"}).Register(mux)
+	for _, q := range []string{"org_id=x&monitor_id=m", "org_id=x&monitor_id=m&from=nope&to=2026-01-01T00:00:00Z", "org_id=x&monitor_id=m&from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/internal/v1/check-counts?"+q, nil)
+		req.Header.Set("X-Internal-Token", "secret")
+		mux.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "bad_shape") {
+			t.Fatalf("%s: status %d body %s", q, w.Code, w.Body.String())
+		}
+	}
+}
 
 func TestTenancyAndMonitorRules(t *testing.T) {
 	e := newEnv(t)

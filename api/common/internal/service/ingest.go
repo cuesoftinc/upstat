@@ -23,9 +23,10 @@ func (s *Services) IngestWatermarks(ctx context.Context, orgID string) (map[stri
 }
 
 // CheckSLICounts returns completed/passing counts for one monitor over
-// [from, to) from the Postgres hourly aggregates plus not-yet-flushed
+// [from, to) from the Postgres minute aggregates plus not-yet-flushed
 // staged rows (#404) — the check-based SLI without touching ClickHouse.
 func (s *Services) CheckSLICounts(ctx context.Context, orgID, monitorID string, from, to time.Time) (checks, passing int64, err error) {
+	from, to = from.UTC(), to.UTC()
 	err = s.DB.AsOrg(ctx, orgID, func(tx pgx.Tx) error {
 		checks, passing, err = repository.CheckCounts(ctx, tx, orgID, monitorID, from, to)
 		if err != nil {
