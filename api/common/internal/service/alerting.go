@@ -2,10 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math/big"
 	"net/mail"
 	"net/url"
 	"strings"
@@ -17,6 +21,22 @@ import (
 	"github.com/cuesoftinc/upstat/api/common/pkg/bus"
 	"github.com/cuesoftinc/upstat/api/common/pkg/snapshot"
 )
+
+// verificationDigest is the stored form of an email-channel code: an HMAC
+// keyed with the server secret, so a leaked digest does not let an attacker
+// brute-force the 6-digit space offline.
+func (s *Services) verificationDigest(code string) string {
+	key := ""
+	if s.Config != nil {
+		key = s.Config.VerificationSecret
+	}
+	if key == "" {
+		key = s.VerificationSecret
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	_, _ = mac.Write([]byte("email-channel-verify:" + code))
+	return hex.EncodeToString(mac.Sum(nil))
+}
 
 // ── Channels (flows/alert.md §1) ────────────────────────────────────────
 
@@ -118,10 +138,7 @@ func (s *Services) DeleteChannel(ctx context.Context, c *Caller, id string) erro
 	})
 }
 
-// VerifyChannel asks analytics to send the channel its verification
-// message; the channel turns verified when that delivery succeeds (a
-// webhook answering 2xx, Brevo accepting the email), which comes back as
-// an upstat.alerting.delivery.
+// VerifyChannel asks analytics to send a webhook test or an email code.
 func (s *Services) VerifyChannel(ctx context.Context, c *Caller, id string) (*model.Channel, error) {
 	var out *model.Channel
 	err := s.inOrg(ctx, c, "member", func(tx pgx.Tx) error {
@@ -130,21 +147,77 @@ func (s *Services) VerifyChannel(ctx context.Context, c *Caller, id string) (*mo
 			return orNotFound(err, "channel")
 		}
 		now := s.Now().UTC()
-		ok, err := repository.MarkVerifyRequested(ctx, tx, id, now)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return &Error{Status: 429, Code: "rate_limited", Message: "a verification was sent recently; try again later"}
+		data := map[string]any{"channel_id": id, "org_id": c.OrgID, "requested_at": now}
+		if out.Kind == "email" {
+			value, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+			if err != nil {
+				return err
+			}
+			code := fmt.Sprintf("%06d", value.Int64())
+			ok, err := repository.StartEmailVerification(ctx, tx, id, s.verificationDigest(code), now)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return &Error{Status: 429, Code: "rate_limited", Message: "a verification was sent recently; try again later"}
+			}
+			data["code"] = code
+		} else {
+			ok, err := repository.MarkVerifyRequested(ctx, tx, id, now)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return &Error{Status: 429, Code: "rate_limited", Message: "a verification was sent recently; try again later"}
+			}
 		}
 		// The secret and target must be in the snapshot analytics reads.
 		if err := configChanged(ctx, tx, snapshot.KindChannels); err != nil {
 			return err
 		}
-		return repository.Enqueue(ctx, tx, bus.EventVerifyRequested, id, id+":"+now.Format("20060102T150405"),
-			map[string]any{"channel_id": id, "org_id": c.OrgID, "requested_at": now})
+		return repository.Enqueue(ctx, tx, bus.EventVerifyRequested, id, id+":"+now.Format("20060102T150405"), data)
 	})
 	return out, err
+}
+
+// ConfirmEmailChannel consumes one of the three code attempts and marks the
+// email channel verified only while its code is still valid.
+func (s *Services) ConfirmEmailChannel(ctx context.Context, c *Caller, id, code string) error {
+	if len(code) != 6 {
+		return invalid("invalid_code", "enter the 6-digit verification code")
+	}
+	for _, ch := range code {
+		if ch < '0' || ch > '9' {
+			return invalid("invalid_code", "enter the 6-digit verification code")
+		}
+	}
+	state := ""
+	err := s.inOrg(ctx, c, "member", func(tx pgx.Tx) error {
+		var confirmErr error
+		state, confirmErr = repository.ConfirmEmailChannel(ctx, tx, id, s.verificationDigest(code), s.Now().UTC())
+		if confirmErr != nil {
+			return orNotFound(confirmErr, "channel")
+		}
+		if state == "verified" {
+			return configChanged(ctx, tx, snapshot.KindChannels)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	switch state {
+	case "verified":
+		return nil
+	case "expired":
+		return conflict("code_expired", "the verification code expired; request a new one")
+	case "attempts_exhausted":
+		return conflict("attempts_exhausted", "too many incorrect codes; request a new one")
+	case "not_requested":
+		return conflict("code_not_requested", "request a verification code first")
+	default:
+		return invalid("invalid_code", "the verification code is incorrect")
+	}
 }
 
 // ── Rules ───────────────────────────────────────────────────────────────

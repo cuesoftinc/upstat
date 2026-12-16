@@ -163,6 +163,9 @@ export const alertsRepo = {
     http.post<AlertChannel>("/v1/channels", input),
   verifyChannel: (id: string) =>
     http.post<AlertChannel>(`/v1/channels/${id}/verify`),
+  /** Email channels: submit the mailed 6-digit code; 204 marks it verified. */
+  confirmChannelVerification: (id: string, code: string) =>
+    http.post<void>(`/v1/channels/${id}/verify/confirm`, { code }),
   removeChannel: (id: string) => http.delete(`/v1/channels/${id}`),
   rules: () => http.get<AlertRule[]>("/v1/rules"),
   createRule: (

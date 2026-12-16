@@ -18,8 +18,12 @@ import { SettingsRow } from "@/components/ui/SettingsRow";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { Toast } from "@/components/ui/Toast";
+import { VerifyChannelModal } from "@/components/ui/VerifyChannelModal";
 import type { ApiKeyWithSecret, KeyScope, MemberRole } from "@/models";
-import { useAlertsController } from "@/controllers/alerts";
+import {
+  useAlertsController,
+  useChannelVerification,
+} from "@/controllers/alerts";
 import { useOrgController } from "@/controllers/onboarding";
 import { useSettingsController } from "@/controllers/settings";
 import { useColorVision } from "@/design/ColorVisionProvider";
@@ -384,7 +388,9 @@ export function MembersSection() {
 /* ------------------------------------------------------------------ */
 
 export function IntegrationsSection() {
-  const { channels, verifyChannel, removeChannel } = useAlertsController();
+  const alerts = useAlertsController();
+  const { channels, removeChannel } = alerts;
+  const verification = useChannelVerification(alerts);
   return (
     <section
       aria-labelledby="integrations-heading"
@@ -405,12 +411,25 @@ export function IntegrationsSection() {
             <li key={channel.id}>
               <AlertChannelCard
                 channel={channel}
-                onVerify={() => void verifyChannel(channel.id)}
+                onVerify={() => void verification.start(channel)}
                 onDelete={() => void removeChannel(channel.id)}
               />
             </li>
           ))}
         </ul>
+      )}
+      {verification.state && (
+        <VerifyChannelModal
+          open
+          target={verification.state.channel.target}
+          mode={verification.state.mode}
+          busy={verification.state.busy}
+          error={verification.state.error}
+          notice={verification.state.notice}
+          onSubmit={(code) => void verification.submit(code)}
+          onResend={() => void verification.resend()}
+          onClose={verification.cancel}
+        />
       )}
     </section>
   );
