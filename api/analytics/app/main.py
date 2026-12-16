@@ -84,6 +84,7 @@ async def lifespan(app: FastAPI):
         bus.SYNTHETIC_RESULT: evaluator.on_result,
         bus.VERIFY_REQUESTED: notifier.on_verify,
         bus.TRANSITION: on_transition,
+        bus.SYNTHETIC_TRANSITION: notifier.on_synthetic_transition,
     }
     consumer = Consumer("analytics", handlers, settings, contract, store, working)
 

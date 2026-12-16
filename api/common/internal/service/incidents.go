@@ -212,6 +212,24 @@ func (s *Services) SavePostmortem(ctx context.Context, c *Caller, id string, in 
 	return pm, created, err
 }
 
+// closeSyntheticIncident resolves a check's open auto-incident.
+func (s *Services) closeSyntheticIncident(ctx context.Context, tx pgx.Tx, checkID, body string) error {
+	inc, err := repository.OpenSyntheticIncident(ctx, tx, checkID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	now := s.Now().UTC()
+	resolved := "resolved"
+	if _, err := repository.AddTimeline(ctx, tx, inc.OrgID, inc.ID, "Upstat", resolved, body, now, true); err != nil {
+		return err
+	}
+	_, err = repository.UpdateIncident(ctx, tx, inc.ID, repository.IncidentPatch{Status: &resolved}, now)
+	return err
+}
+
 // closeMonitorIncident resolves a monitor's open auto-incident with a
 // final timeline entry; no open incident is fine.
 func (s *Services) closeMonitorIncident(ctx context.Context, tx pgx.Tx, monitorID, body string) error {

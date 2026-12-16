@@ -46,10 +46,40 @@ def direction_of(msg: dict) -> str | None:
     return None
 
 
+def _tokens(query_string: str) -> list[str]:
+    """Whitespace tokens, honouring double quotes (query-grammar.md §4):
+    `check:"Checkout flow"` is one token; `\"` escapes a quote inside."""
+    tokens, cur, quoted = [], [], False
+    i = 0
+    while i < len(query_string):
+        ch = query_string[i]
+        if quoted and ch == "\\" and i + 1 < len(query_string) and query_string[i + 1] == '"':
+            cur.append('"')
+            i += 2
+            continue
+        if ch == '"':
+            quoted = not quoted
+            if not quoted:
+                cur.append('"')  # keep closing quote for value stripping below
+            i += 1
+            continue
+        if not quoted and ch.isspace():
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        tokens.append("".join(cur))
+    return tokens
+
+
 def rule_terms(rule: dict) -> tuple[set[str], set[str]]:
     """The check: and on: values of an uptime rule's query string."""
     checks, on = set(), set()
-    for token in (rule.get("query_string") or "").split():
+    for token in _tokens(rule.get("query_string") or ""):
         facet, _, value = token.partition(":")
         value = value.strip('"')
         if facet == "check" and value:
@@ -62,6 +92,13 @@ def rule_terms(rule: dict) -> tuple[set[str], set[str]]:
 def rule_matches(rule: dict, monitor: dict, direction: str) -> bool:
     checks, on = rule_terms(rule)
     if checks and monitor["id"] not in checks and monitor.get("name") not in checks:
+        return False
+    return direction in on
+
+
+def synthetic_rule_matches(rule: dict, monitor: dict, direction: str) -> bool:
+    checks, on = rule_terms(rule)
+    if monitor["id"] not in checks and monitor.get("name") not in checks:
         return False
     return direction in on
 
@@ -100,10 +137,31 @@ class Notifier:
         await self._handle(msg)
         await self._state.put(f"tx:{msg['id']}", {"at": self._clock()}, ttl=3 * 24 * 3600)
 
+    async def on_synthetic_transition(self, msg: dict, request_id: str | None) -> None:
+        if await self._state.get(f"tx:{msg['id']}"):
+            return  # redelivery: already handled, state must not rewind
+        previous = await self._state.get(f"synthetic:{msg['check_id']}") or {}
+        if previous.get("seq") is not None and int(previous["seq"]) >= int(msg.get("seq", 0)):
+            return  # stale or equal-seq crash replay: at-most-once, never re-dispatch
+        normalized = dict(msg)
+        normalized["monitor_id"] = msg["check_id"]
+        normalized["synthetic"] = {"id": msg["check_id"], "name": msg.get("name", msg["check_id"]), "kind": msg.get("kind", ""), "org_id": msg["org_id"], "synthetic": True}
+        await self._state.put(f"synthetic:{msg['check_id']}", {"id": msg["check_id"], "name": normalized["synthetic"]["name"],
+                                                               "kind": normalized["synthetic"]["kind"], "org_id": msg["org_id"],
+                                                               "synthetic": True, "seq": int(msg.get("seq", 0)), "status": msg["to"],
+                                                               "consecutive_failures": msg.get("consecutive_failures", 0)})
+        await self.on_transition(normalized, request_id)
+
     async def _handle(self, msg: dict) -> None:
         direction = direction_of(msg)
-        monitor = self._config.monitors.get(msg["monitor_id"]) or {"id": msg["monitor_id"], "name": msg["monitor_id"], "target": "",
-                                                                   "org_id": msg["org_id"]}
+        synthetic = msg.get("synthetic")
+        if synthetic:
+            monitor = synthetic
+            signals = ("synthetic", "uptime")
+        else:
+            monitor = self._config.monitors.get(msg["monitor_id"]) or {"id": msg["monitor_id"], "name": msg["monitor_id"], "target": "",
+                                                                       "org_id": msg["org_id"]}
+            signals = ("uptime",)
         now = self._clock()
         if msg["to"] == "down":
             await self._state.put(f"downsince:{monitor['id']}", {"at": now})
@@ -114,7 +172,8 @@ class Notifier:
             return
         if direction is None:
             return
-        rules = [r for r in self._config.org_rules(msg["org_id"], "uptime") if rule_matches(r, monitor, direction)]
+        matcher = synthetic_rule_matches if synthetic else rule_matches
+        rules = [r for signal in signals for r in self._config.org_rules(msg["org_id"], signal) if matcher(r, monitor, direction)]
         for rule in rules:
             await self._dispatch(rule, monitor, msg, direction, now)
 
@@ -123,11 +182,18 @@ class Notifier:
             if key.endswith(f":{monitor_id}"):
                 await self._state.delete(key)
 
+    def _rules_for(self, msg: dict, monitor: dict) -> list[dict]:
+        if msg.get("synthetic"):
+            return [r for signal in ("synthetic", "uptime") for r in self._config.org_rules(msg["org_id"], signal)]
+        return self._config.org_rules(msg["org_id"], "uptime")
+
     async def _flapping(self, msg: dict, monitor: dict, now: float) -> bool:
         """flows/alert.md §3: count up<->down edges in a sliding 30-minute
         window; the 7th enters flapping (one alert, then suppression), and a
         window holding at most one edge exits it. True when suppressed."""
-        key = f"flap:{monitor['id']}"
+        synthetic = bool(msg.get("synthetic"))
+        matcher = synthetic_rule_matches if synthetic else rule_matches
+        key = f"flap:{'synthetic:' if synthetic else ''}{monitor['id']}"
         flap = await self._state.get(key) or {"edges": [], "on": False}
         if {msg["from"], msg["to"]} == {"up", "down"}:
             flap["edges"].append(now)
@@ -135,9 +201,10 @@ class Notifier:
         if not flap["on"] and len(flap["edges"]) >= FLAP_EDGES:
             flap["on"] = True
             await self._state.put(key, flap)
-            for rule in self._config.org_rules(msg["org_id"], "uptime"):
+            for rule in self._rules_for(msg, monitor):
                 checks, on = rule_terms(rule)
-                if (not checks or monitor["id"] in checks or monitor.get("name") in checks) and "down" in on:
+                selected = bool(checks) and (monitor["id"] in checks or monitor.get("name") in checks)
+                if (selected or (not synthetic and not checks)) and "down" in on:
                     await self._dispatch(rule, monitor, msg, "flapping", now, bypass_cooldown=True)
             return True
         if flap["on"] and len(flap["edges"]) <= 1:
@@ -148,8 +215,8 @@ class Notifier:
         await self._state.put(key, flap)
         if flap["on"]:
             direction = direction_of(msg)
-            for rule in self._config.org_rules(msg["org_id"], "uptime"):
-                if direction and rule_matches(rule, monitor, direction):
+            for rule in self._rules_for(msg, monitor):
+                if direction and matcher(rule, monitor, direction):
                     await self._record(rule, monitor, msg, direction, "suppressed", 0, now, None, "suppressed: monitor is flapping")
             return True
         return False
@@ -164,9 +231,12 @@ class Notifier:
         """Leaves flapping with the truth: resolved only when the monitor is
         up; still down, it alerts again (redispatch) because every transition
         since the flapping alert was suppressed."""
-        for rule in self._config.org_rules(org_id, "uptime"):
-            for direction in ("down", "nodata"):
-                await self._state.delete(f"cool:{rule['id']}:{monitor['id']}:{direction}")
+        synthetic = bool(monitor.get("synthetic"))
+        signals = ("synthetic", "uptime") if synthetic else ("uptime",)
+        for signal in signals:
+            for rule in self._config.org_rules(org_id, signal):
+                for direction in ("down", "nodata"):
+                    await self._state.delete(f"cool:{rule['id']}:{monitor['id']}:{direction}")
         name = monitor.get("name", "")
         message = f"{name} stopped flapping; alerts resume" if status == "up" else f"{name} stopped flapping and is {status}; alerts resume"
         exit_id = f"upstat:flap-exit:{monitor['id']}:{int(now)}"
@@ -179,9 +249,13 @@ class Notifier:
             _, failures = await self._status_of(monitor)
             msg = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, exit_id + ":down")), "monitor_id": monitor["id"], "org_id": org_id, "from": "down",
                    "to": "down", "cause": "", "consecutive_failures": failures, "at": iso(now)}
-            for rule in self._config.org_rules(org_id, "uptime"):
-                if rule_matches(rule, monitor, "down"):
-                    await self._dispatch(rule, monitor, msg, "down", now)
+            if synthetic:
+                msg["synthetic"] = monitor
+            matcher = synthetic_rule_matches if synthetic else rule_matches
+            for signal in signals:
+                for rule in self._config.org_rules(org_id, signal):
+                    if matcher(rule, monitor, "down"):
+                        await self._dispatch(rule, monitor, msg, "down", now)
 
     async def sweep(self) -> None:
         """Exit flapping for monitors that have gone quiet (no transition
@@ -193,7 +267,11 @@ class Notifier:
                 continue
             edges = [t for t in flap["edges"] if now - t <= FLAP_WINDOW_SECONDS]
             if len(edges) <= 1:
-                monitor = self._config.monitors.get(key.removeprefix("flap:"))
+                raw_id = key.removeprefix("flap:")
+                if raw_id.startswith("synthetic:"):
+                    monitor = await self._state.get(f"synthetic:{raw_id.removeprefix('synthetic:')}")
+                else:
+                    monitor = self._config.monitors.get(raw_id)
                 await self._state.put(key, {"edges": edges, "on": False})
                 if monitor:
                     status, _ = await self._status_of(monitor)
@@ -233,9 +311,11 @@ class Notifier:
         if sent_any and direction in ("down", "nodata"):
             await self._state.put(cool_key, {"at": now}, ttl=max(cooldown, 60))
         if direction == "down" and int(notify.get("renotify_minutes", 0)) > 0:
-            await self._state.put(f"renotify:{rule['id']}:{monitor['id']}", {"at": now, "transition_id": msg["id"]})
+            prefix = "synthetic:" if msg.get("synthetic") else ""
+            await self._state.put(f"renotify:{rule['id']}:{prefix}{monitor['id']}", {"at": now, "transition_id": msg["id"]})
         if direction == "recovered":
-            await self._state.delete(f"renotify:{rule['id']}:{monitor['id']}")
+            prefix = "synthetic:" if msg.get("synthetic") else ""
+            await self._state.delete(f"renotify:{rule['id']}:{prefix}{monitor['id']}")
 
     # ── deliveries: one attempt now, the ladder across later passes ──────
 
@@ -303,7 +383,9 @@ class Notifier:
 
     def _compose(self, monitor: dict, msg: dict, direction: str, now: float) -> tuple[str, str, dict]:
         name = monitor.get("name") or monitor["id"]
-        link = f"{self._web}/dashboard/monitors/{monitor['id']}" if self._web else ""
+        synthetic = msg.get("synthetic") or {}
+        path = f"uptime/checks/{monitor['id']}" if synthetic else f"monitors/{monitor['id']}"
+        link = f"{self._web}/dashboard/{path}" if self._web else ""
         if direction == "recovered":
             subject = f"[Upstat] {name} RECOVERED"
             text = f"{name} is back up."
@@ -321,14 +403,26 @@ class Notifier:
             text = f"{name} is down ({msg.get('cause') or 'failing'}) after {msg.get('consecutive_failures', 0)} failed checks."
         if link:
             text += f"\n{link}"
-        payload = {
-            "version": 1,
-            "event": f"monitor.{direction}" if direction in ("flapping", "renotify") else EVENTS[direction],
-            "monitor": {"id": monitor["id"], "name": name, "target": monitor.get("target", "")},
-            "transition": {"from": msg.get("from"), "to": msg.get("to"), "at": msg.get("at", iso(now)), "cause": msg.get("cause", ""),
-                           "consecutive_failures": msg.get("consecutive_failures", 0)},
-            "incident": None,
-        }
+        if synthetic:
+            event = f"synthetic.{direction}"
+            subject_kind = {"id": monitor["id"], "name": name, "kind": synthetic.get("kind", "")}
+            payload = {
+                "version": 1,
+                "event": event,
+                "synthetic": subject_kind,
+                "transition": {"from": msg.get("from"), "to": msg.get("to"), "at": msg.get("at", iso(now)), "cause": msg.get("cause", ""),
+                               "consecutive_failures": msg.get("consecutive_failures", 0)},
+                "incident": None,
+            }
+        else:
+            payload = {
+                "version": 1,
+                "event": f"monitor.{direction}" if direction in ("flapping", "renotify") else EVENTS[direction],
+                "monitor": {"id": monitor["id"], "name": name, "target": monitor.get("target", "")},
+                "transition": {"from": msg.get("from"), "to": msg.get("to"), "at": msg.get("at", iso(now)), "cause": msg.get("cause", ""),
+                               "consecutive_failures": msg.get("consecutive_failures", 0)},
+                "incident": None,
+            }
         return subject, text, payload
 
     def _record_data(self, rule, monitor, msg, direction, message, channel_id, delivery_id=None, state="suppressed") -> dict:
@@ -356,12 +450,21 @@ class Notifier:
         now = self._clock()
         for key in await self._state.keys("renotify:"):
             stamp = await self._state.get(key)
-            _, rule_id, monitor_id = key.split(":", 2)
-            rule, monitor = self._config.rules.get(rule_id), self._config.monitors.get(monitor_id)
+            _, rule_id, rest = key.split(":", 2)
+            synthetic = rest.startswith("synthetic:")
+            monitor_id = rest.removeprefix("synthetic:")
+            rule = self._config.rules.get(rule_id)
+            monitor = None
+            if synthetic:
+                monitor = await self._state.get(f"synthetic:{monitor_id}")
+                if monitor is None:
+                    monitor = {"id": monitor_id, "name": monitor_id, "org_id": rule["org_id"] if rule else "", "kind": ""}
+            else:
+                monitor = self._config.monitors.get(monitor_id)
             if not stamp or not rule or not monitor:
                 await self._state.delete(key)
                 continue
-            current = await self._state.get(f"mon:{monitor_id}")
+            current = await self._state.get(f"synthetic:{monitor_id}" if synthetic else f"mon:{monitor_id}")
             if current and current.get("status") != "down":
                 await self._state.delete(key)  # recovered, and the recovery transition is still on its way
                 continue
@@ -371,6 +474,8 @@ class Notifier:
             since = (await self._state.get(f"downsince:{monitor_id}") or {}).get("at", stamp["at"])
             msg = {"id": f"{stamp['transition_id']}-{int(now // every)}", "from": "down", "to": "down", "cause": "",
                    "consecutive_failures": 0, "at": iso(now)}
+            if synthetic:
+                msg["synthetic"] = monitor
             msg["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, msg["id"]))
             await self._dispatch(rule, monitor, msg, "renotify", now, bypass_cooldown=True)
             await self._state.put(key, {"at": now, "transition_id": stamp["transition_id"]})

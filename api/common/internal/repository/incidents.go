@@ -11,13 +11,13 @@ import (
 )
 
 const incidentColumns = `id, org_id, number, title, sev, status, commander, responders, started_at, resolved_at, postmortem_key,
-	services, source, monitor_id`
+	services, source, monitor_id, synthetic_check_id`
 
 func scanIncident(r pgx.Row) (*model.Incident, error) {
 	var i model.Incident
 	var number int
 	if err := r.Scan(&i.ID, &i.OrgID, &number, &i.Title, &i.Sev, &i.Status, &i.Roles.Commander, &i.Roles.Responders,
-		&i.StartedAt, &i.ResolvedAt, &i.PostmortemKey, &i.Services, &i.Source, &i.MonitorID); err != nil {
+		&i.StartedAt, &i.ResolvedAt, &i.PostmortemKey, &i.Services, &i.Source, &i.MonitorID, &i.SyntheticCheckID); err != nil {
 		return nil, err
 	}
 	i.Key = fmt.Sprintf("INC-%d", number)
@@ -43,6 +43,7 @@ type NewIncident struct {
 	FirstEntryPublic                                   bool
 	Sev                                                int
 	MonitorID                                          *string
+	SyntheticCheckID                                   *string
 	StartedAt                                          time.Time
 	Services                                           []string
 }
@@ -56,10 +57,10 @@ func CreateIncident(ctx context.Context, tx pgx.Tx, n NewIncident) (*model.Incid
 	if n.Services == nil {
 		n.Services = []string{}
 	}
-	inc, err := one(tx.QueryRow(ctx, `INSERT INTO incidents (org_id, number, title, sev, status, commander, source, monitor_id, cause,
+	inc, err := one(tx.QueryRow(ctx, `INSERT INTO incidents (org_id, number, title, sev, status, commander, source, monitor_id, synthetic_check_id, cause,
 			services, started_at)
-		VALUES ($1, coalesce((SELECT max(number) FROM incidents WHERE org_id = $1), 0) + 1, $2, $3, 'investigating', $4, $5, $6, $7, $8, $9)
-		RETURNING `+incidentColumns, n.OrgID, n.Title, n.Sev, n.Commander, n.Source, n.MonitorID, n.Cause, n.Services, n.StartedAt), scanIncident)
+		VALUES ($1, coalesce((SELECT max(number) FROM incidents WHERE org_id = $1), 0) + 1, $2, $3, 'investigating', $4, $5, $6, $7, $8, $9, $10)
+		RETURNING `+incidentColumns, n.OrgID, n.Title, n.Sev, n.Commander, n.Source, n.MonitorID, n.SyntheticCheckID, n.Cause, n.Services, n.StartedAt), scanIncident)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +98,12 @@ func UpdateIncident(ctx context.Context, tx pgx.Tx, id string, p IncidentPatch, 
 func OpenMonitorIncident(ctx context.Context, tx pgx.Tx, monitorID string) (*model.Incident, error) {
 	return one(tx.QueryRow(ctx, `SELECT `+incidentColumns+` FROM incidents
 		WHERE monitor_id = $1 AND source = 'monitor' AND status <> 'resolved'`, monitorID), scanIncident)
+}
+
+// OpenSyntheticIncident is the check's open auto-incident, or ErrNotFound.
+func OpenSyntheticIncident(ctx context.Context, tx pgx.Tx, checkID string) (*model.Incident, error) {
+	return one(tx.QueryRow(ctx, `SELECT `+incidentColumns+` FROM incidents
+		WHERE synthetic_check_id = $1 AND source = 'synthetic' AND status <> 'resolved'`, checkID), scanIncident)
 }
 
 func scanTimeline(r pgx.Row) (*model.TimelineEntry, error) {

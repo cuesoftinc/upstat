@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Synthetic (multi-step) checks now alert like uptime monitors: after 3 consecutive failed runs a check transitions to `down`, notifies its `signal=synthetic` rule channels (webhook `synthetic.down|recovered`, email), and opens an auto-incident; the next passing run recovers and closes it (#326, OBS-011).
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).
 - Dependabot updates the two Go modules together in one grouped PR, so an api/common bump no longer breaks api/query's build (#441).
 - Backend rebuilt on the system design: common, query, gateway, analytics.

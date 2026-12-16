@@ -36,9 +36,10 @@ import (
 // row-level security is enforced as in production.
 
 type fakeProber struct {
-	mu    sync.Mutex
-	calls []string
-	fail  map[string]bool
+	mu        sync.Mutex
+	calls     []string
+	fail      map[string]bool
+	runStatus string
 	// onCheck runs inside each probe call, before it answers.
 	onCheck func()
 }
@@ -57,7 +58,19 @@ func (p *fakeProber) Check(_ context.Context, region string, req service.CheckRe
 }
 
 func (p *fakeProber) Run(context.Context, string, service.RunRequest) (*service.RunResponse, error) {
-	return &service.RunResponse{Steps: []model.SyntheticStepResult{{Index: 1, Kind: "http", Summary: "GET https://example.com", Status: "pass", DurationMs: 50}}}, nil
+	p.mu.Lock()
+	status := p.runStatus
+	p.mu.Unlock()
+	if status == "" {
+		status = "pass"
+	}
+	return &service.RunResponse{Steps: []model.SyntheticStepResult{{Index: 1, Kind: "http", Summary: "GET https://example.com", Status: status, DurationMs: 50}}}, nil
+}
+
+func (p *fakeProber) setRunStatus(status string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.runStatus = status
 }
 
 type fakeResults struct{ sent []service.CheckResult }
@@ -514,6 +527,202 @@ func transition(m *model.Monitor, org string, seq int, from, to string) json.Raw
 	raw, _ := json.Marshal(map[string]any{"id": uuid.NewString(), "monitor_id": m.ID, "org_id": org, "seq": seq, "from": from, "to": to,
 		"cause": "timeout", "at": time.Now().UTC(), "regions": map[string]bool{"us-central1": false}, "consecutive_failures": 3})
 	return raw
+}
+
+func TestSyntheticFailuresAlertAtThresholdAndRecover(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	check, err := e.s.CreateSynthetic(ctx, c, service.SyntheticInput{Name: ptr("Checkout flow"), Kind: ptr("multi_step"), IntervalSeconds: ptr(300),
+		Steps: &[]service.StepInput{{Kind: "http", Method: "GET", URL: "https://example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runNow := func(status string) {
+		e.prober.setRunStatus(status)
+		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	countEvents := func() int {
+		return e.count(t, `SELECT count(*) FROM outbox WHERE event = $1`, bus.EventSyntheticTransition)
+	}
+	// Below the threshold a failure is stored but alerts no one.
+	runNow("fail")
+	runNow("fail")
+	if n := countEvents(); n != 0 {
+		t.Fatalf("transitions below threshold: %d", n)
+	}
+	if got, _ := e.s.GetSynthetic(ctx, c, check.ID); got.Status != "pending" {
+		t.Fatalf("status below threshold: %+v", got)
+	}
+	// The third consecutive failure crosses the threshold.
+	runNow("fail")
+	if n := countEvents(); n != 1 {
+		t.Fatalf("transition at threshold: %d", n)
+	}
+	if got, _ := e.s.GetSynthetic(ctx, c, check.ID); got.Status != "down" {
+		t.Fatalf("status at threshold: %+v", got)
+	}
+	// Further failures while down do not re-alert.
+	runNow("fail")
+	if n := countEvents(); n != 1 {
+		t.Fatalf("transitions while down: %d", n)
+	}
+	// Deliver the queued down transition: it opens one synthetic incident.
+	var payload []byte
+	err = e.db.Pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE event = $1 ORDER BY id LIMIT 1`, bus.EventSyntheticTransition).Scan(&payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.s.OnSyntheticTransition(ctx, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	incidents, _ := e.s.ListIncidents(ctx, c)
+	if len(incidents) != 1 || incidents[0].Source != "synthetic" || incidents[0].SyntheticCheckID == nil || *incidents[0].SyntheticCheckID != check.ID || incidents[0].Status != "investigating" {
+		t.Fatalf("incidents %+v", incidents)
+	}
+	// Recovery emits down -> up and closes the incident.
+	runNow("pass")
+	if n := countEvents(); n != 2 {
+		t.Fatalf("recovery transition: %d", n)
+	}
+	err = e.db.Pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE event = $1 ORDER BY id DESC LIMIT 1`, bus.EventSyntheticTransition).Scan(&payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.OnSyntheticTransition(ctx, payload); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.s.GetSynthetic(ctx, c, check.ID); got.Status != "up" {
+		t.Fatalf("status after recovery: %+v", got)
+	}
+	inc, _ := e.s.GetIncident(ctx, c, incidents[0].ID)
+	if inc.Status != "resolved" {
+		t.Fatalf("incident not closed on recovery: %+v", inc)
+	}
+}
+
+// TestSyntheticManualFlow is the manual E2E evidence for #388 (audit step A7):
+// create -> fail x3 -> down + incident -> pass -> recovered, driven through
+// the real service and consumer against Postgres.
+func TestSyntheticManualFlow(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	check, err := e.s.CreateSynthetic(ctx, c, service.SyntheticInput{Name: ptr("Checkout flow"), Kind: ptr("multi_step"), IntervalSeconds: ptr(300),
+		Steps: &[]service.StepInput{{Kind: "http", Method: "GET", URL: "https://example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("created check %s status=%s", check.ID, check.Status)
+	run := func(status string) {
+		e.prober.setRunStatus(status)
+		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := e.s.GetSynthetic(ctx, c, check.ID)
+		t.Logf("run %s -> check status %s", status, got.Status)
+	}
+	for range 3 {
+		run("fail")
+	}
+	deliver := func(desc bool) {
+		var payload []byte
+		q := `SELECT payload FROM outbox WHERE event = $1 ORDER BY id`
+		if desc {
+			q = `SELECT payload FROM outbox WHERE event = $1 ORDER BY id DESC LIMIT 1`
+		} else {
+			q += ` LIMIT 1`
+		}
+		if err := e.db.Pool.QueryRow(ctx, q, bus.EventSyntheticTransition).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.s.OnSyntheticTransition(ctx, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(false)
+	incidents, _ := e.s.ListIncidents(ctx, c)
+	if len(incidents) != 1 || incidents[0].Source != "synthetic" {
+		t.Fatalf("after down: %+v", incidents)
+	}
+	t.Logf("incident %s opened (%s)", incidents[0].Key, incidents[0].Status)
+	run("pass")
+	deliver(true)
+	inc, _ := e.s.GetIncident(ctx, c, incidents[0].ID)
+	if inc.Status != "resolved" {
+		t.Fatalf("after recovery: %+v", inc)
+	}
+	t.Logf("incident %s resolved", inc.Key)
+}
+
+func TestSyntheticRuleRequiresCheckSelection(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	if _, err := e.s.CreateRule(ctx, c, service.RuleInput{Name: ptr("Synth"), Signal: ptr("synthetic"), Thresholds: &model.Thresholds{Crit: 1}}); code(err) != "bad_shape" {
+		t.Fatalf("synthetic rule without check:: %v", err)
+	}
+	for _, q := range []string{"xcheck:foo", "check:"} {
+		if _, err := e.s.CreateRule(ctx, c, service.RuleInput{Name: ptr("Synth"), Signal: ptr("synthetic"),
+			QueryString: ptr(q), Thresholds: &model.Thresholds{Crit: 1}}); code(err) != "bad_shape" {
+			t.Fatalf("synthetic rule with unmatchable query %q: %v", q, err)
+		}
+	}
+	if _, err := e.s.CreateRule(ctx, c, service.RuleInput{Name: ptr("Synth"), Signal: ptr("synthetic"),
+		QueryString: ptr("check:Checkout"), Thresholds: &model.Thresholds{Crit: 1}}); err != nil {
+		t.Fatalf("synthetic rule with check:: %v", err)
+	}
+	if _, err := e.s.CreateRule(ctx, c, service.RuleInput{Name: ptr("SynthQuoted"), Signal: ptr("synthetic"),
+		QueryString: ptr(`check:"Checkout flow"`), Thresholds: &model.Thresholds{Crit: 1}}); err != nil {
+		t.Fatalf("synthetic rule with quoted check:: %v", err)
+	}
+}
+
+func TestSyntheticOutOfOrderTransitionIsIgnored(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	check, err := e.s.CreateSynthetic(ctx, c, service.SyntheticInput{Name: ptr("Checkout flow"), Kind: ptr("multi_step"), IntervalSeconds: ptr(300),
+		Steps: &[]service.StepInput{{Kind: "http", Method: "GET", URL: "https://example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Produce down (seq 1) then up (seq 2) via runs, as the producer does.
+	for range 3 {
+		e.prober.setRunStatus("fail")
+		if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.prober.setRunStatus("pass")
+	if _, err := e.s.RunSyntheticNow(ctx, c, check.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Deliver the newer up first, then replay the older down: seq 1 is stale.
+	var upPayload []byte
+	if err := e.db.Pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE event = $1 ORDER BY id DESC LIMIT 1`, bus.EventSyntheticTransition).Scan(&upPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.OnSyntheticTransition(ctx, upPayload); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := e.db.Pool.QueryRow(ctx, `SELECT payload FROM outbox WHERE event = $1 ORDER BY id LIMIT 1`, bus.EventSyntheticTransition).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.OnSyntheticTransition(ctx, raw); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.s.GetSynthetic(ctx, c, check.ID); got.Status != "up" {
+		t.Fatalf("stale down rolled status back: %+v", got)
+	}
+	if incidents, _ := e.s.ListIncidents(ctx, c); len(incidents) != 0 {
+		t.Fatalf("stale down opened an incident: %+v", incidents)
+	}
 }
 
 func TestTransitionsOpenAndCloseIncidents(t *testing.T) {

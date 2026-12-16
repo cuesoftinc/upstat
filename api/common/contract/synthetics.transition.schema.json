@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://upstat.cuesoft.io/contract/synthetics.transition.schema.json",
+  "title": "upstat.synthetics.transition",
+  "description": "Common moved a synthetic check between states after consecutive failed runs (OBS-011). Keyed by check_id, so one consumer sees a check's transitions in order. request_id is the transition id.",
+  "type": "object",
+  "required": ["id", "check_id", "org_id", "seq", "from", "to", "cause", "at", "consecutive_failures", "name", "kind"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "$ref": "defs.schema.json#/$defs/id" },
+    "check_id": { "$ref": "defs.schema.json#/$defs/id" },
+    "org_id": { "$ref": "defs.schema.json#/$defs/id" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "from": { "$ref": "defs.schema.json#/$defs/monitor_status" },
+    "to": { "$ref": "defs.schema.json#/$defs/monitor_status" },
+    "cause": { "$ref": "defs.schema.json#/$defs/check_cause" },
+    "at": { "$ref": "defs.schema.json#/$defs/timestamp" },
+    "consecutive_failures": { "type": "integer", "minimum": 0 },
+    "name": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["multi_step", "browser"] }
+  }
+}

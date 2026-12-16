@@ -18,6 +18,20 @@ import (
 // Consumers persist the decisions analytics makes (§6.1, §6.2, §6.6).
 // Every handler is idempotent: a redelivered message changes nothing.
 
+type syntheticTransitionMsg struct {
+	ID                  string    `json:"id"`
+	CheckID             string    `json:"check_id"`
+	OrgID               string    `json:"org_id"`
+	Seq                 int64     `json:"seq"`
+	From                string    `json:"from"`
+	To                  string    `json:"to"`
+	Cause               string    `json:"cause"`
+	At                  time.Time `json:"at"`
+	ConsecutiveFailures int       `json:"consecutive_failures"`
+	Name                string    `json:"name"`
+	Kind                string    `json:"kind"`
+}
+
 type transitionMsg struct {
 	ID                  string          `json:"id"`
 	MonitorID           string          `json:"monitor_id"`
@@ -74,6 +88,68 @@ func (s *Services) OnTransition(ctx context.Context, data json.RawMessage) error
 			return err
 		case m.From == "down" && m.To == "up":
 			return s.closeMonitorIncident(ctx, tx, m.MonitorID, name+" recovered")
+		}
+		return nil
+	})
+}
+
+// OnSyntheticTransition stores the transition, materializes the check's
+// status, and opens or closes its auto-incident.
+func (s *Services) OnSyntheticTransition(ctx context.Context, data json.RawMessage) error {
+	var m syntheticTransitionMsg
+	if err := json.Unmarshal(data, &m); err != nil {
+		return fmt.Errorf("%w: %v", bus.ErrContract, err)
+	}
+	return s.DB.AsSystem(ctx, func(tx pgx.Tx) error {
+		t := repository.SyntheticTransition{ID: m.ID, OrgID: m.OrgID, CheckID: m.CheckID, Seq: m.Seq, From: m.From, To: m.To,
+			Cause: m.Cause, ConsecutiveFailures: m.ConsecutiveFailures, At: m.At}
+		fresh, err := repository.InsertSyntheticTransition(ctx, tx, t)
+		if err != nil || !fresh {
+			return err
+		}
+		// The producer already materialized status/seq with the run, so
+		// Apply is a no-op in the common case. A transition is stale when
+		// its seq is behind the check's newest; equal is the producer's own.
+		st, err := repository.LockSyntheticAlertState(ctx, tx, m.CheckID)
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if st.LastTransitionSeq > m.Seq {
+			return nil
+		}
+		if st.LastTransitionSeq < m.Seq {
+			if _, err := repository.ApplySyntheticTransition(ctx, tx, t); err != nil {
+				return err
+			}
+		}
+		name, err := repository.SyntheticName(ctx, tx, m.CheckID)
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case m.To == "down":
+			_, err := repository.OpenSyntheticIncident(ctx, tx, m.CheckID)
+			if !errors.Is(err, repository.ErrNotFound) {
+				return err
+			}
+			checkID := m.CheckID
+			cause := m.Cause
+			if cause == "" {
+				cause = "failing"
+			}
+			_, err = repository.CreateIncident(ctx, tx, repository.NewIncident{OrgID: m.OrgID, Title: name + " is down", Sev: 2,
+				Commander: "Upstat", Source: "synthetic", SyntheticCheckID: &checkID, Cause: cause, StartedAt: m.At,
+				FirstEntry:       fmt.Sprintf("%s went down (%s) after %d consecutive failed checks", name, cause, m.ConsecutiveFailures),
+				FirstEntryPublic: true})
+			return err
+		case m.From == "down" && m.To == "up":
+			return s.closeSyntheticIncident(ctx, tx, m.CheckID, name+" recovered")
 		}
 		return nil
 	})

@@ -149,7 +149,42 @@ func (s *Services) VerifyChannel(ctx context.Context, c *Caller, id string) (*mo
 
 // ── Rules ───────────────────────────────────────────────────────────────
 
-var signals = map[string]bool{"uptime": true, "metric": true, "log": true, "trace": true, "slo_burn": true}
+var signals = map[string]bool{"uptime": true, "metric": true, "log": true, "trace": true, "slo_burn": true, "synthetic": true}
+
+// queryTokens splits on whitespace honouring double quotes (query-grammar.md
+// §4): check:"Checkout flow" is one token, \" escapes a quote.
+func queryTokens(s string) []string {
+	var out []string
+	var cur strings.Builder
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quoted && ch == '\\' && i+1 < len(s) && s[i+1] == '"' {
+			cur.WriteByte('"')
+			i++
+			continue
+		}
+		if ch == '"' {
+			quoted = !quoted
+			if !quoted {
+				cur.WriteByte('"')
+			}
+			continue
+		}
+		if !quoted && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
 
 type RuleInput struct {
 	Name        *string           `json:"name"`
@@ -170,9 +205,21 @@ func (s *Services) checkRule(ctx context.Context, tx pgx.Tx, r *model.Rule) erro
 		return invalid("bad_shape", "name, signal and thresholds are required")
 	}
 	if !signals[r.Signal] {
-		return invalid("bad_shape", "signal must be uptime, metric, log, trace or slo_burn")
+		return invalid("bad_shape", "signal must be uptime, metric, log, trace, slo_burn or synthetic")
 	}
-	if r.Signal != "uptime" && strings.TrimSpace(r.QueryString) == "" {
+	if r.Signal == "synthetic" {
+		found := false
+		for _, tok := range queryTokens(r.QueryString) {
+			if strings.HasPrefix(tok, "check:") && strings.Trim(tok[len("check:"):], `"`) != "" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return invalid("bad_shape", "synthetic rules need check:<id-or-name> in the query")
+		}
+	}
+	if r.Signal != "uptime" && r.Signal != "synthetic" && strings.TrimSpace(r.QueryString) == "" {
 		return invalid("bad_shape", "metric, log, trace and slo_burn rules need a query")
 	}
 	if r.Thresholds.Window == "" {

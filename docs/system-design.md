@@ -335,6 +335,7 @@ with an example per event, and every payload travels by pointer.
 | `upstat.synthetics.result` | `cuelabs.requests` | monitor id | common (relaying probe responses) → analytics |
 | `upstat.alerting.verify_requested` | `cuelabs.requests` | channel id | common → analytics (sends the test) |
 | `upstat.monitor.transition` | `cuelabs.results` | monitor id | analytics → common, analytics (notifier, insights) |
+| `upstat.synthetics.transition` | `cuelabs.results` | check id | common (at the failure threshold / on recovery) → analytics (notifier), common (incident) |
 | `upstat.alerting.delivery` | `cuelabs.results` | monitor or channel id | analytics → common |
 | `upstat.rule.evaluated` | `cuelabs.results` | rule id | analytics → common |
 | `upstat.slo.evaluated` | `cuelabs.results` | SLO id | analytics → common |

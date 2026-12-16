@@ -96,7 +96,8 @@ each gated on the storage decision **R2 (ClickHouse — ratify)**:
   the events layer (OBS-007); analytics pages complete.
 - **Phase 7 — SRE layer**: incident management v2, SLOs + burn monitors,
   postmortems (OBS-008/009); mobile on-call companion enters design.
-- Ongoing: synthetics beyond HTTP, log patterns/archives, usage metering
+- Ongoing: synthetics beyond HTTP (multi-step alerting shipped in #388;
+  browser/multi-region post-1.0), log patterns/archives, usage metering
   (OBS-011/012).
 
 Sequencing rationale: metrics before logs before traces matches ingestion

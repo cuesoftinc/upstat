@@ -92,6 +92,19 @@ Webhook (versioned envelope):
 }
 ```
 
+Synthetic checks (OBS-011/#388) ride the same dispatch — cooldown, mute
+windows, flapping guard, renotify ladder and delivery records — via
+`upstat.synthetics.transition`. A synthetic rule (`signal=synthetic`) must
+select its check with `check:<id-or-name>`; legacy `uptime` rules naming the
+check also match — a synthetic and an uptime rule selecting the same check
+each notify under their own cooldown (two rules, two notifications). Names
+with spaces are selected quoted (`check:"Checkout flow"`, per
+query-grammar.md §4) or by UUID (`check:<uuid>`); unquoted multi-word names
+do not match. Webhook payload replaces `monitor` with
+`synthetic: {"id", "name", "kind"}` and the event with
+`synthetic.down | synthetic.recovered | synthetic.flapping | synthetic.renotify`. The first
+`pending → up` transition materializes status only and notifies no one.
+
 Email: subject `[Upstat] {name} is DOWN` / `RECOVERED — was down 14m`;
 body = status, cause, duration, per-monitor page link, unsubscribe →
 channel settings. No target URL in the subject (URLs in subjects trip spam
