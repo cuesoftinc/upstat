@@ -93,7 +93,7 @@ func Load() (*Config, error) {
 			Password: os.Getenv("REDIS_PASSWORD"),
 			TLS:      strings.EqualFold(os.Getenv("REDIS_TLS"), "true"),
 			DB:       envInt("REDIS_DB", 0),
-			Prefix:   envOr("REDIS_KEY_PREFIX", "upstat:"),
+			Prefix:   keyPrefix(envOr("REDIS_KEY_PREFIX", "upstat:")),
 		},
 		Probes:              parseProbes(os.Getenv("PROBE_URLS")),
 		QueryURL:            strings.TrimRight(os.Getenv("QUERY_URL"), "/"),
@@ -118,6 +118,14 @@ func Load() (*Config, error) {
 		return nil, errors.New("STORAGE_BUCKET is required")
 	}
 	return cfg, nil
+}
+
+// keyPrefix ends a non-empty Valkey key prefix with a colon; an empty one stays empty.
+func keyPrefix(p string) string {
+	if p == "" || strings.HasSuffix(p, ":") {
+		return p
+	}
+	return p + ":"
 }
 
 // parseProbes reads region=url pairs; a bare URL is region "local".

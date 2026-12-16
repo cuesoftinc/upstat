@@ -78,6 +78,34 @@ func (s *Services) CreateChannel(ctx context.Context, c *Caller, in ChannelInput
 		}
 		return configChanged(ctx, tx, snapshot.KindChannels)
 	})
+	if err == nil && out != nil && in.Kind == "webhook" {
+		out.SigningSecret = in.Secret
+	}
+	return out, err
+}
+
+func (s *Services) RotateChannelSecret(ctx context.Context, c *Caller, id string) (*model.Channel, error) {
+	var out *model.Channel
+	var secret string
+	err := s.inOrg(ctx, c, "admin", func(tx pgx.Tx) error {
+		cur, err := repository.GetChannel(ctx, tx, id)
+		if err != nil {
+			return orNotFound(err, "channel")
+		}
+		if cur.Kind != "webhook" {
+			return invalid("bad_shape", "only webhook channels have a signing secret")
+		}
+		buf := make([]byte, 24)
+		_, _ = rand.Read(buf)
+		secret = hex.EncodeToString(buf)
+		if out, err = repository.RotateChannelSecret(ctx, tx, id, secret); err != nil {
+			return orNotFound(err, "channel")
+		}
+		return configChanged(ctx, tx, snapshot.KindChannels)
+	})
+	if err == nil && out != nil {
+		out.SigningSecret = secret
+	}
 	return out, err
 }
 

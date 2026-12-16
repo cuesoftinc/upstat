@@ -7,7 +7,7 @@ reads os.environ.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     worker_enabled: bool = True
 
     contract_dir: str = "contract"
+
+    @field_validator("redis_key_prefix")
+    @classmethod
+    def _prefix_ends_with_colon(cls, value: str) -> str:
+        """A non-empty Valkey key prefix ends with a colon; an empty one stays empty."""
+        return value if value == "" or value.endswith(":") else value + ":"
 
     @property
     def internal_invoker_list(self) -> list[str]:

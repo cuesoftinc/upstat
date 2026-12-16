@@ -4,6 +4,7 @@ webhook URLs in `extra` (never-log list)."""
 
 import json
 import logging
+import os
 import sys
 
 # uvicorn adds color_message, an ANSI-coloured copy of the message.
@@ -13,6 +14,9 @@ _STANDARD = set(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"mess
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         out = {"severity": record.levelname, "logger": record.name, "message": record.getMessage()}
+        version = os.environ.get("DD_VERSION", "").strip()
+        if version:
+            out["dd.version"] = version
         out.update({k: v for k, v in record.__dict__.items() if k not in _STANDARD and not k.startswith("_")})
         if record.exc_info:
             out["exception"] = self.formatException(record.exc_info)

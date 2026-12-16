@@ -38,6 +38,7 @@ import (
 	"github.com/cuesoftinc/upstat/api/common/pkg/httpx"
 	"github.com/cuesoftinc/upstat/api/common/pkg/logging"
 	"github.com/cuesoftinc/upstat/api/common/pkg/session"
+	"github.com/cuesoftinc/upstat/api/common/pkg/startup"
 	"github.com/cuesoftinc/upstat/api/common/pkg/store"
 	"github.com/cuesoftinc/upstat/api/common/pkg/wake"
 )
@@ -86,6 +87,10 @@ func run() error {
 		return err
 	}
 	defer db.Close()
+	wait := startup.Default()
+	if err := wait.Wait(ctx, startup.Dep{Name: "database", Ping: db.Ping, Required: true}); err != nil {
+		return err
+	}
 	if err := migrations.Apply(ctx, db.Pool); err != nil {
 		return err
 	}
@@ -96,8 +101,9 @@ func run() error {
 			return err
 		}
 	}
-	blobs, err := store.Open(ctx, cfg.Storage)
-	if err != nil {
+	var blobs store.Store
+	openStore := func(ctx context.Context) (err error) { blobs, err = store.Open(ctx, cfg.Storage); return err }
+	if err := wait.Wait(ctx, startup.Dep{Name: "storage", Ping: openStore, Required: true}); err != nil {
 		return err
 	}
 	if err := outbox.WriteAll(ctx, db, blobs, time.Now()); err != nil {
@@ -154,6 +160,13 @@ func run() error {
 		return err
 	}
 	consumer.OnFailure(s.RecordFailure)
+	// The limiter fails open and the consumer retries its own connect; waiting keeps the first request from landing before both are reachable.
+	if err := wait.Wait(ctx,
+		startup.Dep{Name: "redis", Ping: limiter.Ping},
+		startup.Dep{Name: "kafka", Ping: consumer.Ping},
+	); err != nil {
+		return err
+	}
 
 	// Cloud Run bills CPU per request (S-14): background work stalls once a
 	// request is answered. So a write publishes its outbox rows before it

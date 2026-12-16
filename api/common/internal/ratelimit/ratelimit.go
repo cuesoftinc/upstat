@@ -53,6 +53,14 @@ func (l *Limiter) Allow(ctx context.Context, key string, limit int, window time.
 	return true, 0
 }
 
+// Ping reports whether Valkey answers; a nil Limiter has no Valkey to reach.
+func (l *Limiter) Ping(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
+	return l.client.Ping(ctx).Err()
+}
+
 func (l *Limiter) Close() error {
 	if l == nil {
 		return nil

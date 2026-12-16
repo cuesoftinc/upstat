@@ -2,6 +2,8 @@
 #
 # Fires on every merge to main that touches the API services; the deploy job
 # runs in the `Sandbox` environment. No version tags: images carry the sha.
+# Only services whose inputs changed since the last successful release run are rebuilt;
+# the rest are retagged to the new sha from that run, so every service has an image at it.
 # The web app is not here: it rides Firebase App Hosting rollouts from main.
 #
 # The Cloud Run resources (services, scheduler jobs, env, secrets, IAM) are created by
@@ -13,6 +15,8 @@ on:
   push:
     branches: [main]
     paths: ["api/**", "functions/**", "deploy/docker/otel-collector*", ".github/workflows/release.yml", ".github/scripts/**"]
+  # By hand from the Actions tab: re-rolls every service at the head of main (each deploy sets DD_VERSION to the sha, so it makes a new revision).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,17 +25,29 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  SERVICES: |
+    [
+      {"service":"common","image":"cuesoft/upstat-api-common","context":"api/common","file":"api/common/Dockerfile","paths":["api/common"]},
+      {"service":"query","image":"cuesoft/upstat-api-query","context":"api","file":"api/query/Dockerfile","paths":["api/query","api/common","api/.dockerignore"]},
+      {"service":"observability","image":"cuesoft/upstat-api-observability","context":".","file":"api/observability/Dockerfile","paths":["api/observability","api/common/contract"]},
+      {"service":"analytics","image":"cuesoft/upstat-api-analytics","context":".","file":"api/analytics/Dockerfile","paths":["api/analytics","api/common/contract"]},
+      {"service":"probe","image":"cuesoft/upstat-probe","context":"functions/probe","file":"functions/probe/Dockerfile","paths":["functions/probe"]},
+      {"service":"collector","image":"cuesoft/upstat-otel-collector","context":"deploy/docker","file":"deploy/docker/otel-collector.Dockerfile","paths":["deploy/docker/otel-collector.Dockerfile","deploy/docker/otel-collector.yaml"]}
+    ]
+
 jobs:
-  images:
-    name: images · build + push
+  changes:
+    name: images · changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      common: ${{ steps.common.outputs.digest }}
-      query: ${{ steps.query.outputs.digest }}
-      observability: ${{ steps.observability.outputs.digest }}
-      analytics: ${{ steps.analytics.outputs.digest }}
-      probe: ${{ steps.probe.outputs.digest }}
-      collector: ${{ steps.collector.outputs.digest }}
+      sha: ${{ steps.plan.outputs.sha }}
+      build: ${{ steps.plan.outputs.build }}
+      retag: ${{ steps.plan.outputs.retag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -45,89 +61,129 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Tags
-        id: meta
+      # A service is retagged, not rebuilt, only when its inputs match the last successful release run and that
+      # run's image exists; any doubt builds it.
+      - name: Plan builds and retags
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          echo "sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          set -uo pipefail
+          sha12="${GITHUB_SHA::12}"
+          echo "sha=$sha12" >> "$GITHUB_OUTPUT"
+          everything() {
+            echo "$1: building every service"
+            echo "build=$(jq -c . <<<"$SERVICES")" >> "$GITHUB_OUTPUT"
+            echo "retag=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          unchanged() { git diff --quiet "$base" "$GITHUB_SHA" -- "$@"; }
+          base=$(gh run list --repo "$REPO" --workflow release.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || base=""
+          [ -n "$base" ] || everything "no earlier successful release run"
+          git fetch --no-tags --depth=1 origin "$base" || everything "cannot fetch $base"
+          unchanged .github/workflows/release.yml .dockerignore || everything "the release workflow or root .dockerignore changed"
+          build='[]'
+          retag='[]'
+          while read -r svc; do
+            name=$(jq -r .service <<<"$svc")
+            image=$(jq -r .image <<<"$svc")
+            mapfile -t paths < <(jq -r '.paths[]' <<<"$svc")
+            if unchanged "${paths[@]}" && docker buildx imagetools inspect "$image:${base::12}" >/dev/null 2>&1; then
+              echo "$name: unchanged since ${base::12}; retagging"
+              retag=$(jq -c --argjson s "$svc" --arg from "${base::12}" '. + [$s + {from: $from}]' <<<"$retag")
+            else
+              echo "$name: changed since ${base::12} or no image there; building"
+              build=$(jq -c --argjson s "$svc" '. + [$s]' <<<"$build")
+            fi
+          done < <(jq -c '.[]' <<<"$SERVICES")
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "retag=$retag" >> "$GITHUB_OUTPUT"
 
-      - name: Build + push api-common
-        id: common
+  build:
+    name: images · build ${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.build != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.build) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Build + push ${{ matrix.service }}
         uses: docker/build-push-action@v7
         with:
-          context: api/common
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           push: true
           tags: |
-            cuesoft/upstat-api-common:${{ steps.meta.outputs.sha }}
-            cuesoft/upstat-api-common:latest
-          cache-from: type=gha,scope=common
-          cache-to: type=gha,mode=max,scope=common
+            ${{ matrix.image }}:${{ needs.changes.outputs.sha }}
+            ${{ matrix.image }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-      # query builds against api/common/pkg (replace ../common): context api/.
-      - name: Build + push api-query
-        id: query
-        uses: docker/build-push-action@v7
-        with:
-          context: api
-          file: api/query/Dockerfile
-          push: true
-          tags: |
-            cuesoft/upstat-api-query:${{ steps.meta.outputs.sha }}
-            cuesoft/upstat-api-query:latest
-          cache-from: type=gha,scope=query
-          cache-to: type=gha,mode=max,scope=query
+  images:
+    name: images · build + push
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build.result) }}
+    runs-on: ubuntu-latest
+    outputs:
+      common: ${{ steps.digests.outputs.common }}
+      query: ${{ steps.digests.outputs.query }}
+      observability: ${{ steps.digests.outputs.observability }}
+      analytics: ${{ steps.digests.outputs.analytics }}
+      probe: ${{ steps.digests.outputs.probe }}
+      collector: ${{ steps.digests.outputs.collector }}
+    steps:
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v4
 
-      # The Node and Python images copy api/common/contract: repo-root context.
-      - name: Build + push api-observability
-        id: observability
-        uses: docker/build-push-action@v7
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
         with:
-          context: .
-          file: api/observability/Dockerfile
-          push: true
-          tags: |
-            cuesoft/upstat-api-observability:${{ steps.meta.outputs.sha }}
-            cuesoft/upstat-api-observability:latest
-          cache-from: type=gha,scope=observability
-          cache-to: type=gha,mode=max,scope=observability
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Build + push api-analytics
-        id: analytics
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: api/analytics/Dockerfile
-          push: true
-          tags: |
-            cuesoft/upstat-api-analytics:${{ steps.meta.outputs.sha }}
-            cuesoft/upstat-api-analytics:latest
-          cache-from: type=gha,scope=analytics
-          cache-to: type=gha,mode=max,scope=analytics
+      # Every service ends with an image at the new sha tag: built above or retagged from the last release.
+      - name: Retag unchanged services
+        env:
+          SHA12: ${{ needs.changes.outputs.sha }}
+          RETAG: ${{ needs.changes.outputs.retag }}
+        run: |
+          set -euo pipefail
+          while read -r svc; do
+            image=$(jq -r .image <<<"$svc")
+            from=$(jq -r .from <<<"$svc")
+            digest=$(docker buildx imagetools inspect "$image:$from" --format '{{json .Manifest}}' | jq -r .digest)
+            [ -n "$digest" ] && [ "$digest" != null ] || { echo "::error::no digest for $image:$from"; exit 1; }
+            docker buildx imagetools create --tag "$image:$SHA12" --tag "$image:latest" "$image@$digest"
+          done < <(jq -c '.[]' <<<"$RETAG")
 
-      - name: Build + push probe
-        id: probe
-        uses: docker/build-push-action@v7
-        with:
-          context: functions/probe
-          push: true
-          tags: |
-            cuesoft/upstat-probe:${{ steps.meta.outputs.sha }}
-            cuesoft/upstat-probe:latest
-          cache-from: type=gha,scope=probe
-          cache-to: type=gha,mode=max,scope=probe
-
-      # The stock collector with the repo's config baked in.
-      - name: Build + push otel-collector
-        id: collector
-        uses: docker/build-push-action@v7
-        with:
-          context: deploy/docker
-          file: deploy/docker/otel-collector.Dockerfile
-          push: true
-          tags: |
-            cuesoft/upstat-otel-collector:${{ steps.meta.outputs.sha }}
-            cuesoft/upstat-otel-collector:latest
-          cache-from: type=gha,scope=collector
-          cache-to: type=gha,mode=max,scope=collector
+      - name: Resolve digests
+        id: digests
+        env:
+          SHA12: ${{ needs.changes.outputs.sha }}
+        run: |
+          set -euo pipefail
+          while read -r svc; do
+            name=$(jq -r .service <<<"$svc")
+            image=$(jq -r .image <<<"$svc")
+            digest=$(docker buildx imagetools inspect "$image:$SHA12" --format '{{json .Manifest}}' | jq -r .digest)
+            [ -n "$digest" ] && [ "$digest" != null ] || { echo "::error::no digest for $image:$SHA12"; exit 1; }
+            echo "$name=$digest" >> "$GITHUB_OUTPUT"
+          done < <(jq -c '.[]' <<<"$SERVICES")
 
   deploy:
     name: deploy · Cloud Run (Sandbox)
@@ -160,28 +216,35 @@ jobs:
       - name: Setup gcloud
         uses: google-github-actions/setup-gcloud@v3
 
+      - name: Take the Cloud Run write lock
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DEPLOY_LOCK_LEASE_SECONDS: "2700"
+          DEPLOY_LOCK_WAIT_SECONDS: "2400"
+        run: .github/scripts/deploy-lock.sh acquire "$GCP_PROJECT_ID"
+
       # Deploy by digest, never by tag: Cloud Run pulls Docker Hub images
       # through mirror.gcr.io, which has served stale manifests for tags and
       # can lag a fresh digest, so each deploy retries image pull failures.
       # The collector first: common and the gateway export through it.
       - name: Deploy otel-collector
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-otel-collector --region "$REGION" --image "$COLLECTOR" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-otel-collector --region "$REGION" --image "$COLLECTOR" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       # common next: it runs the database migrations on start.
       - name: Deploy api-common
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-common --region "$REGION" --image "$COMMON" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-common --region "$REGION" --image "$COMMON" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       - name: Deploy api-query
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-query --region "$REGION" --image "$QUERY" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-query --region "$REGION" --image "$QUERY" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       # One image, two services: OTLP/HTTP + events, and OTLP/gRPC (§6.3).
       - name: Deploy api-observability
         run: |
-          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability --region "$REGION" --image "$OBSERVABILITY" --quiet
-          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability-grpc --region "$REGION" --image "$OBSERVABILITY" --quiet
+          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability --region "$REGION" --image "$OBSERVABILITY" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
+          .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-observability-grpc --region "$REGION" --image "$OBSERVABILITY" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       - name: Deploy api-analytics
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-analytics --region "$REGION" --image "$ANALYTICS" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update upstat-api-analytics --region "$REGION" --image "$ANALYTICS" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       # Don't report success without checking the terminal state: every
       # service's latest revision must be the one serving and Ready.
@@ -196,6 +259,17 @@ jobs:
           url=$(gcloud run services describe upstat-api-common --region "$REGION" --format 'value(status.url)')
           curl -fsS "$url/ready" && echo
 
+      - name: Write the release version to Datadog
+        env:
+          DATADOG_RELEASE_LOOKUP_API_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_API_KEY }}
+          DATADOG_RELEASE_LOOKUP_APP_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_APP_KEY }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: .github/scripts/datadog-release-version.sh created "sha-${GITHUB_SHA::7}" "$GCP_PROJECT_ID" upstat-otel-collector upstat-api-common upstat-api-query upstat-api-observability upstat-api-observability-grpc upstat-api-analytics
+
+      - name: Release the Cloud Run write lock
+        if: ${{ always() }}
+        run: .github/scripts/deploy-lock.sh release
+
   # The probe is a Cloud Run service per region (S-5, S-12); the IaC stack
   # creates both services, their account (no roles), private ingress and
   # common's invoker grant. A missing service fails the update, never created.
@@ -208,6 +282,7 @@ jobs:
       contents: read
       id-token: write
     strategy:
+      fail-fast: false
       matrix:
         region: [us-central1, us-east4]
     env:
@@ -228,8 +303,15 @@ jobs:
       - name: Setup gcloud
         uses: google-github-actions/setup-gcloud@v3
 
+      - name: Take the Cloud Run write lock
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DEPLOY_LOCK_LEASE_SECONDS: "2700"
+          DEPLOY_LOCK_WAIT_SECONDS: "2400"
+        run: .github/scripts/deploy-lock.sh acquire "$GCP_PROJECT_ID"
+
       - name: Deploy upstat-probe-${{ matrix.region }}
-        run: .github/scripts/deploy-with-retry.sh gcloud run services update "upstat-probe-${{ matrix.region }}" --region "${{ matrix.region }}" --image "$PROBE" --quiet
+        run: .github/scripts/deploy-with-retry.sh gcloud run services update "upstat-probe-${{ matrix.region }}" --region "${{ matrix.region }}" --image "$PROBE" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
       - name: Verify the revision is ready
         run: |
@@ -238,3 +320,14 @@ jobs:
           created=$(gcloud run services describe "$svc" --region "${{ matrix.region }}" --format 'value(status.latestCreatedRevisionName)')
           echo "$svc: created=$created ready=$ready"
           [ -n "$ready" ] && [ "$ready" = "$created" ] || { echo "::error::$svc did not become ready"; exit 1; }
+
+      - name: Write the release version to Datadog
+        env:
+          DATADOG_RELEASE_LOOKUP_API_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_API_KEY }}
+          DATADOG_RELEASE_LOOKUP_APP_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_APP_KEY }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: .github/scripts/datadog-release-version.sh created "sha-${GITHUB_SHA::7}" "$GCP_PROJECT_ID" "upstat-probe-${{ matrix.region }}"
+
+      - name: Release the Cloud Run write lock
+        if: ${{ always() }}
+        run: .github/scripts/deploy-lock.sh release

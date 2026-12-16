@@ -2,26 +2,9 @@
 
 import { useCallback } from "react";
 import { monitorsRepo } from "@/models/repositories";
-import type { Monitor, MonitorStatus } from "@/models";
-import type { StatusPillStatus } from "@/components/ui/StatusPill";
+import type { Monitor } from "@/models";
 import { useRuleTest } from "./alerts";
 import { useRequest } from "./use-request";
-
-/** Monitor state → StatusPill tint (§8.2: paused → nodata tint is the pill's own mapping). */
-export function monitorPillStatus(status: MonitorStatus): StatusPillStatus {
-  switch (status) {
-    case "up":
-      return "ok";
-    case "down":
-      return "crit";
-    case "nodata":
-      return "nodata";
-    case "paused":
-      return "paused";
-    case "pending":
-      return "pending";
-  }
-}
 
 /** Monitors controller — uptime checks CRUD + mute (pages.md B7/B8). */
 export function useMonitorsController() {

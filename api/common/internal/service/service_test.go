@@ -620,6 +620,113 @@ type sender struct {
 	entered chan struct{}
 }
 
+func TestWebhookChannelCreateAndRotateSecret(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+
+	created, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "webhook", Target: "https://hooks.example.com/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.SigningSecret == "" {
+		t.Fatal("expected signing_secret on create")
+	}
+
+	got, err := e.s.GetChannel(ctx, c, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SigningSecret != "" {
+		t.Fatalf("get leaked signing_secret: %q", got.SigningSecret)
+	}
+
+	list, err := e.s.ListChannels(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range list {
+		if ch.SigningSecret != "" {
+			t.Fatalf("list leaked signing_secret for %s", ch.ID)
+		}
+	}
+
+	if _, err := e.s.InviteMember(ctx, c, "viewer@example.com", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	viewer := e.signIn(t, "viewer@example.com")
+	if _, err := e.s.RotateChannelSecret(ctx, viewer, created.ID); code(err) != "forbidden" {
+		t.Fatalf("viewer rotate: %v", err)
+	}
+
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE channels SET health = 'verified', verified_once = true, verify_requested_at = now(), consecutive_failures = 3, failure_note = 'boom' WHERE id = $1`, created.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated, err := e.s.RotateChannelSecret(ctx, c, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.SigningSecret == "" {
+		t.Fatal("expected signing_secret on rotate")
+	}
+	if rotated.SigningSecret == created.SigningSecret {
+		t.Fatal("rotate returned same secret")
+	}
+	if rotated.Health != "unverified" {
+		t.Fatalf("rotate should reset verification: health=%q", rotated.Health)
+	}
+	var stored string
+	var health string
+	var verifiedOnce bool
+	var verifyRequestedAt *time.Time
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT secret, health, verified_once, verify_requested_at FROM channels WHERE id = $1`, created.ID).
+			Scan(&stored, &health, &verifiedOnce, &verifyRequestedAt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stored != rotated.SigningSecret {
+		t.Fatalf("stored secret not rotated: got %q want %q", stored, rotated.SigningSecret)
+	}
+	if stored == created.SigningSecret {
+		t.Fatal("stored secret unchanged after rotate")
+	}
+	if health != "unverified" || verifiedOnce || verifyRequestedAt != nil {
+		t.Fatalf("rotate should clear verification state: health=%q verified_once=%v verify_requested_at=%v", health, verifiedOnce, verifyRequestedAt)
+	}
+
+	supplied, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "webhook", Target: "https://hooks.example.com/supplied", Secret: "caller-supplied-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if supplied.SigningSecret != "caller-supplied-secret" {
+		t.Fatalf("caller-supplied secret not returned once: %q", supplied.SigningSecret)
+	}
+
+	email, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "email", Target: "ops@example.com", Secret: "should-not-leak"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if email.SigningSecret != "" {
+		t.Fatalf("email channel should not return signing_secret: %q", email.SigningSecret)
+	}
+	if _, err := e.s.RotateChannelSecret(ctx, c, email.ID); code(err) != "bad_shape" {
+		t.Fatalf("rotate email: %v", err)
+	}
+	if _, err := e.s.RotateChannelSecret(ctx, c, "00000000-0000-0000-0000-000000000000"); code(err) != "not_found" {
+		t.Fatalf("rotate missing: %v", err)
+	}
+
+	other := e.withOrg(t, "other@example.com", "Other")
+	if _, err := e.s.RotateChannelSecret(ctx, other, created.ID); code(err) != "not_found" {
+		t.Fatalf("cross-org rotate: %v", err)
+	}
+}
+
 func (s *sender) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (kgo.Message, error) {
 	return s.p.Message(ctx, event, key, requestID, data)
 }

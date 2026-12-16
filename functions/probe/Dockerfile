@@ -1,6 +1,6 @@
 # The probe image (S-12): a Cloud Run service per region in cloud, and the
 # compose and self-host container.
-FROM python:3.12-slim
+FROM mirror.gcr.io/library/python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libcurl4 ca-certificates \
     && rm -rf /var/lib/apt/lists/* && useradd -u 10001 -m app
 WORKDIR /app

@@ -20,7 +20,7 @@ queryclient.py  bus/  telemetry via api/query, Kafka lanes + domain models
 ## Run
 
 From the repo root (recommended): `make up` → :8082.
-Natively: `pip install -r requirements.txt && uvicorn app.main:app --port 8082`.
+Natively: `make run-analytics`.
 
 ## Configuration
 

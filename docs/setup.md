@@ -60,27 +60,29 @@ OTEL_EXPORTER_OTLP_HEADERS=Upstat-Ingest-Key=uk_live_…
 
 ## Running natively (without Docker)
 
-Start the stores with `docker compose up -d postgres clickhouse kafka kafka-init redis seaweedfs otel-collector probe`,
-then each service from its directory:
+Start the stores with `make deps-up`, then each service from the repo root. A
+service's `.env` is copied from its `.env.example` when it is missing.
 
 ```bash
-cd api/common && cp .env.example .env && go run ./cmd/server
-cd api/query && go run ./cmd/server                      # reads its env from the shell
-cd api/observability && cp .env.example .env && npm install && npm run dev
-cd api/analytics && cp .env.example .env && pip install -r requirements.txt && uvicorn app.main:app --port 8082
-cd web && npm install && npm run dev                     # TEST_MODE: NEXT_PUBLIC_TEST_MODE=true
+make run-common
+make run-query           # reads its env from the shell
+make run-observability
+make run-analytics
+make run-web             # make run-web-mock runs it in TEST_MODE
 ```
 
 ## Tests
 
+`make verify` runs every unit below except the web end-to-end suite.
+
 | Unit | Command | Needs |
 | --- | --- | --- |
-| api/common | `go test ./...` | `TEST_DATABASE_URL` (a superuser URL; tests make their own role and database), optional `CLICKHOUSE_TEST_URL` |
-| api/query | `go test ./...` | optional `CLICKHOUSE_TEST_URL` for the integration suite |
-| api/observability | `npm test` | — |
-| api/analytics | `pytest` | — (`CONTRACT_DIR` defaults to `../common/contract`) |
-| functions/probe | `pytest` | — |
-| web | `npm test`, `npm run test:e2e` | — |
+| api/common | `make verify-common` | `TEST_DATABASE_URL` (a superuser URL; tests make their own role and database), optional `CLICKHOUSE_TEST_URL` |
+| api/query | `make verify-query` | optional `CLICKHOUSE_TEST_URL` for the integration suite |
+| api/observability | `make verify-observability` | — |
+| api/analytics | `make verify-analytics` | — (`CONTRACT_DIR` defaults to `../common/contract`) |
+| functions/probe | `make verify-probe` | — |
+| web | `make verify-web`, `make test-web-e2e` | — |
 
 ## Docs site
 

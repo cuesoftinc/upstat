@@ -36,6 +36,11 @@ func CreateChannel(ctx context.Context, tx pgx.Tx, orgID string, c model.Channel
 		RETURNING `+channelColumns, orgID, c.Kind, c.Name, c.Target, c.Secret), scanChannel)
 }
 
+func RotateChannelSecret(ctx context.Context, tx pgx.Tx, id, secret string) (*model.Channel, error) {
+	return one(tx.QueryRow(ctx, `UPDATE channels SET secret = $2, health = 'unverified', verified_once = false, failure_note = '', consecutive_failures = 0, verify_requested_at = NULL
+		WHERE id = $1 RETURNING `+channelColumns, id, secret), scanChannel)
+}
+
 // MarkVerifyRequested stamps a verification send; false when one went out
 // within the hourly budget (engineering.md §3: 5/hr per channel, enforced
 // as at most one per 12 minutes).
