@@ -14,6 +14,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  env-reads:
+    name: env · every env name a service reads is listed for Doppler
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check no service reads an env name missing from deploy/service-env-reads.json
+        run: make check-env-reads
+
+      - name: Plant an env read and require the check to fail
+        run: make test-env-reads-check
+
   web:
     name: web · lint + typecheck + unit + build + Playwright
     runs-on: ubuntu-latest
@@ -326,7 +340,7 @@ jobs:
   # The one required check: every job above passed or was skipped for want of a change.
   ci-done:
     name: CI done
-    needs: [web, common, query, observability, analytics, probe, terraform, release-version, helm]
+    needs: [env-reads, web, common, query, observability, analytics, probe, terraform, release-version, helm]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
