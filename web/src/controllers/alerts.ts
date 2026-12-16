@@ -199,8 +199,8 @@ export interface ChannelVerificationState {
   channel: AlertChannel;
   /** entry: code input shown · restart: code unusable, offer a new one. */
   mode: "entry" | "restart";
-  /** A send or confirm request is in flight. */
-  busy: boolean;
+  /** The request in flight: sending a code, or confirming one. */
+  busy: "sending" | "verifying" | null;
   error: string | null;
   notice: string | null;
   /** Wrong guesses left on the current code; null when unknown. */
@@ -229,12 +229,12 @@ export function useChannelVerification(
 
   const sendCode = useCallback(
     async (channel: AlertChannel, initial: boolean) => {
-      patch({ busy: true, error: null, notice: null });
+      patch({ busy: "sending", error: null, notice: null });
       try {
         await verifyChannel(channel.id);
         patch({
           mode: "entry",
-          busy: false,
+          busy: null,
           notice: `We emailed a 6-digit code to ${channel.target}. It expires in 15 minutes.`,
           attemptsLeft: CODE_ATTEMPTS,
         });
@@ -244,15 +244,15 @@ export function useChannelVerification(
           // a code was mailed recently: let the user type it in
           patch({
             mode: "entry",
-            busy: false,
+            busy: null,
             notice:
               "A code was sent recently. Enter it below, or request a new one later.",
             attemptsLeft: null,
           });
         } else if (failure.kind === "rate_limited") {
-          patch({ busy: false, error: failure.message });
+          patch({ busy: null, error: failure.message });
         } else {
-          patch({ mode: "restart", busy: false, error: failure.message });
+          patch({ mode: "restart", busy: null, error: failure.message });
         }
       }
     },
@@ -268,7 +268,7 @@ export function useChannelVerification(
       setState({
         channel,
         mode: "entry",
-        busy: true,
+        busy: "sending",
         error: null,
         notice: null,
         attemptsLeft: null,
@@ -289,7 +289,7 @@ export function useChannelVerification(
         patch({ error: "Enter the 6-digit code." });
         return;
       }
-      patch({ busy: true, error: null });
+      patch({ busy: "verifying", error: null });
       try {
         await confirmChannel(state.channel.id, code);
         setState(null);
@@ -299,7 +299,7 @@ export function useChannelVerification(
           const left =
             state.attemptsLeft === null ? null : state.attemptsLeft - 1;
           patch({
-            busy: false,
+            busy: null,
             attemptsLeft: left,
             error:
               left === null
@@ -307,9 +307,9 @@ export function useChannelVerification(
                 : `${failure.message} ${left} ${left === 1 ? "attempt" : "attempts"} left.`,
           });
         } else if (failure.kind === "restart") {
-          patch({ mode: "restart", busy: false, error: failure.message });
+          patch({ mode: "restart", busy: null, error: failure.message });
         } else {
-          patch({ busy: false, error: failure.message });
+          patch({ busy: null, error: failure.message });
         }
       }
     },

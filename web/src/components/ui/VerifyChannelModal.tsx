@@ -11,7 +11,8 @@ export interface VerifyChannelModalProps {
   target: string;
   /** entry: code input shown · restart: the code is unusable. */
   mode: "entry" | "restart";
-  busy: boolean;
+  /** The request in flight, if any. */
+  busy: "sending" | "verifying" | null;
   error: string | null;
   notice: string | null;
   onSubmit: (code: string) => void;
@@ -77,7 +78,7 @@ export function VerifyChannelModal({
               <Button
                 kind="quiet"
                 onClick={onResend}
-                disabled={busy}
+                disabled={busy !== null}
                 data-testid="resend-code"
               >
                 Resend Code
@@ -85,16 +86,20 @@ export function VerifyChannelModal({
               <Button
                 type="submit"
                 form={formId}
-                disabled={busy || code.length !== 6}
+                disabled={busy !== null || code.length !== 6}
                 data-testid="submit-code"
               >
-                {busy ? "Verifying…" : "Verify"}
+                {busy === "sending"
+                  ? "Sending…"
+                  : busy === "verifying"
+                    ? "Verifying…"
+                    : "Verify"}
               </Button>
             </>
           ) : (
             <Button
               onClick={onResend}
-              disabled={busy}
+              disabled={busy !== null}
               data-testid="resend-code"
             >
               {busy ? "Sending…" : "Send New Code"}
@@ -108,7 +113,7 @@ export function VerifyChannelModal({
         className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (entry && !busy) onSubmit(code);
+          if (entry && busy === null) onSubmit(code);
         }}
       >
         <p className="text-[13px] leading-[1.45] text-text-2">

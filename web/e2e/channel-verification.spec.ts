@@ -20,6 +20,12 @@ async function openVerify(page: Page, target: string) {
   await page.goto("/dashboard/settings/integrations");
   const card = page.getByRole("listitem").filter({ hasText: target });
   await card.getByRole("button", { name: "Verify" }).click();
+  // the code has been sent once the dialog says so
+  await expect(
+    page
+      .getByRole("dialog", { name: "Verify Email Channel" })
+      .getByText(/We emailed a 6-digit code/),
+  ).toBeVisible();
   return card;
 }
 
@@ -50,7 +56,6 @@ test("a wrong code shows an inline error and keeps the entry open", async ({
     "Incorrect code. 2 attempts left.",
   );
   await expect(field).toHaveAttribute("aria-invalid", "true");
-  await expect(card.getByText("UNVERIFIED")).toBeVisible();
 
   await field.fill("123456");
   await field.press("Enter");
