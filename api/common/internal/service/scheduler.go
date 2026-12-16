@@ -297,8 +297,15 @@ func (s *Services) FlushStaged(ctx context.Context) error {
 		}
 		// Detached context: cancellation after ack must not strand rows in
 		// staging (they would re-send and double-count in ClickHouse).
+		// Aggregates fold in the same transaction as the delete (#404), so
+		// Postgres SLI state and staging emptiness move together.
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		err := s.DB.AsSystem(dctx, func(tx pgx.Tx) error { return repository.DeleteStaged(dctx, tx, ids) })
+		err := s.DB.AsSystem(dctx, func(tx pgx.Tx) error {
+			if err := repository.RecordFlushAggregates(dctx, tx, claimed); err != nil {
+				return err
+			}
+			return repository.DeleteStaged(dctx, tx, ids)
+		})
 		cancel()
 		if err != nil {
 			return fmt.Errorf("deleting flushed staged results: %w", err)
@@ -362,7 +369,10 @@ func (s *Services) Prune(ctx context.Context) error {
 		if _, err := repository.PruneHandoffs(ctx, tx); err != nil {
 			return err
 		}
-		_, err := repository.PruneRuns(ctx, tx, 90*24*time.Hour)
+		if _, err := repository.PruneRuns(ctx, tx, 90*24*time.Hour); err != nil {
+			return err
+		}
+		_, err = repository.PruneCheckAggregates(ctx, tx, 90*24*time.Hour)
 		return err
 	})
 }

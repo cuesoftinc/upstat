@@ -187,6 +187,109 @@ async def test_check_slo(config, state, published, clock):
     assert (s["current"], s["budget_remaining_pct"], s["state"]) == (99.0, 0.0, "exhausted") and s["exhausted_at"]
 
 
+class QuietOrgQuery(FakeQuery):
+    """FakeQuery plus the #404 Postgres reads: watermarks frozen, counts set."""
+
+    def __init__(self, values, *, watermark="2026-01-01T00:00:00Z", counts=None):
+        super().__init__(values)
+        self.watermark = watermark
+        self.counts = counts or {"checks": "0", "passing": "0"}
+        self.watermark_calls = 0
+        self.count_calls = 0
+
+    async def watermarks(self, org_id):
+        self.watermark_calls += 1
+        return {"org_id": org_id, "watermarks": {"logs": self.watermark, "traces": self.watermark, "metrics": self.watermark, "checks": self.watermark}}
+
+    async def check_counts(self, org_id, monitor_id, start, end):
+        self.count_calls += 1
+        return dict(self.counts)
+
+
+async def test_quiet_org_costs_zero_clickhouse_calls(config, state, published, clock):
+    """#404 done-when: a quiet org's rules and SLOs make no ClickHouse calls."""
+    error_rule(config)
+    config.slos = {SLO: {"id": SLO, "org_id": ORG, "name": "Homepage", "sli_source": "check", "target": 99.0, "window": "30d",
+                         "monitor_id": "5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e", "query": "", "state": "healthy"}}
+    q = QuietOrgQuery({"*": 12})
+    ev = Evaluation(config, state, q, published, FakeNotifier(), clock)
+    await ev.run()  # first pass: watermark unseen, so it queries once
+    first_calls = len(q.calls)
+    assert first_calls > 0
+    clock.t += 60
+    first_slo_calls = len(q.calls)
+    await ev.run()  # second pass: watermark unchanged, SLO window not yet due
+    clock.t += 300
+    await ev.run()  # SLO due: computed from Postgres counts, still no CH query
+    assert len(q.calls) == first_slo_calls, f"quiet pass queried ClickHouse: {q.calls[first_slo_calls:]}"
+    assert q.count_calls > 0  # check SLO read Postgres aggregates instead
+
+
+async def test_new_ingest_requeries_clickhouse(config, state, published, clock):
+    """#404: when the watermark advances, the next pass queries again."""
+    error_rule(config)
+    q = QuietOrgQuery({"*": 12})
+    ev = Evaluation(config, state, q, published, FakeNotifier(), clock)
+    await ev.run()
+    baseline = len(q.calls)
+    clock.t += 60
+    await ev.run()
+    assert len(q.calls) == baseline  # unchanged watermark: skipped
+    q.watermark = "2026-01-01T00:01:00Z"
+    clock.t += 60
+    await ev.run()
+    assert len(q.calls) > baseline  # advanced watermark: queried again
+
+
+async def test_two_rules_sharing_a_signal_both_query_on_new_data(config, state, published, clock):
+    """#404 review blocking: per-pass memoization — the stamp must not make
+    the second same-signal rule skip within the same pass."""
+    other = "5b4a3928-1f8e-4d7c-8c6b-5f4e3d2c1b0a"
+    error_rule(config, RULE, "level:error")
+    error_rule(config, other, "service:api level:error")
+    q = QuietOrgQuery({"*": 12})
+    ev = Evaluation(config, state, q, published, FakeNotifier(), clock)
+    await ev.run()
+    queried = {m["rule_id"] for m in published.of(bus.RULE_EVALUATED)}
+    assert queried == {RULE, other}, f"both rules must query on new data: {queried}"
+
+
+async def test_failed_query_retries_next_pass(config, state, published, clock):
+    """#404 review blocking: a failed ClickHouse query must not stamp the
+    watermark — the next pass retries instead of suppressing the new data."""
+    error_rule(config)
+    q = QuietOrgQuery({"*": 12})
+    calls = {"n": 0}
+    real_query = q.query
+
+    async def flaky_query(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("clickhouse away")
+        return await real_query(*args, **kwargs)
+
+    q.query = flaky_query
+    ev = Evaluation(config, state, q, published, FakeNotifier(), clock)
+    await ev.run()  # query fails; watermark must NOT be stamped
+    assert published.of(bus.RULE_EVALUATED) == []
+    clock.t += 60
+    await ev.run()  # retries because the stamp never landed
+    assert [m["state"] for m in published.of(bus.RULE_EVALUATED)] == ["alert"]
+
+
+async def test_quiet_latency_slo_makes_no_clickhouse_calls(config, state, published, clock):
+    """#404: a latency SLO for a quiet org skips ClickHouse entirely."""
+    config.slos = {SLO: {"id": SLO, "org_id": ORG, "name": "API latency", "sli_source": "latency", "target": 99.0, "window": "30d",
+                         "monitor_id": "", "query": "service:api", "state": "healthy"}}
+    q = QuietOrgQuery({"*": 5})
+    ev = Evaluation(config, state, q, published, FakeNotifier(), clock)
+    await ev.run()
+    baseline = len(q.calls)
+    clock.t += 300  # SLO due again
+    await ev.run()
+    assert len(q.calls) == baseline, f"quiet latency SLO queried ClickHouse: {q.calls[baseline:]}"
+
+
 async def test_envelope_round_trip_and_examples(contract):
     store = MemoryStore()
     data = example("monitor.transition")["data"]

@@ -195,6 +195,9 @@ func run() error {
 	registerProbes(mux, db.Ping, consumer.Running)
 	mux.Handle(jobs.Path, jobs.Handler{Verifier: jobs.GoogleVerifier{}, Checks: runChecks,
 		Jobs: map[string]func(context.Context) error{jobs.PruneJob: s.Prune}})
+	// Internal ingest reads for analytics (#404): watermarks + check SLI
+	// counts from Postgres, so quiet-org passes skip ClickHouse entirely.
+	(handler.IngestReads{Token: cfg.InternalToken, Watermarks: s.IngestWatermarks, CheckCounts: s.CheckSLICounts}).Register(mux)
 	handler.NewAuthHandler(authCfg, states,
 		auth.NewGoogleSSO(authCfg.GoogleClientID, authCfg.GoogleClientSecret, authCfg.GoogleRedirectURI),
 		auth.NewHandoffService(service.Handoffs{S: s}, authCfg.SessionSecret, session.GenerateSessionToken),
