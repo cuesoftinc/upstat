@@ -216,6 +216,13 @@ jobs:
       - name: Setup gcloud
         uses: google-github-actions/setup-gcloud@v3
 
+      - name: Take the Cloud Run write lock
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DEPLOY_LOCK_LEASE_SECONDS: "2700"
+          DEPLOY_LOCK_WAIT_SECONDS: "2400"
+        run: .github/scripts/deploy-lock.sh acquire "$GCP_PROJECT_ID"
+
       # Deploy by digest, never by tag: Cloud Run pulls Docker Hub images
       # through mirror.gcr.io, which has served stale manifests for tags and
       # can lag a fresh digest, so each deploy retries image pull failures.
@@ -259,6 +266,10 @@ jobs:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
         run: .github/scripts/datadog-release-version.sh created "sha-${GITHUB_SHA::7}" "$GCP_PROJECT_ID" upstat-otel-collector upstat-api-common upstat-api-query upstat-api-observability upstat-api-observability-grpc upstat-api-analytics
 
+      - name: Release the Cloud Run write lock
+        if: ${{ always() }}
+        run: .github/scripts/deploy-lock.sh release
+
   # The probe is a Cloud Run service per region (S-5, S-12); the IaC stack
   # creates both services, their account (no roles), private ingress and
   # common's invoker grant. A missing service fails the update, never created.
@@ -292,6 +303,13 @@ jobs:
       - name: Setup gcloud
         uses: google-github-actions/setup-gcloud@v3
 
+      - name: Take the Cloud Run write lock
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          DEPLOY_LOCK_LEASE_SECONDS: "2700"
+          DEPLOY_LOCK_WAIT_SECONDS: "2400"
+        run: .github/scripts/deploy-lock.sh acquire "$GCP_PROJECT_ID"
+
       - name: Deploy upstat-probe-${{ matrix.region }}
         run: .github/scripts/deploy-with-retry.sh gcloud run services update "upstat-probe-${{ matrix.region }}" --region "${{ matrix.region }}" --image "$PROBE" --update-env-vars "DD_VERSION=sha-${GITHUB_SHA::7},DD_GIT_COMMIT_SHA=${GITHUB_SHA}" --quiet
 
@@ -309,3 +327,7 @@ jobs:
           DATADOG_RELEASE_LOOKUP_APP_KEY: ${{ secrets.DATADOG_RELEASE_LOOKUP_APP_KEY }}
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
         run: .github/scripts/datadog-release-version.sh created "sha-${GITHUB_SHA::7}" "$GCP_PROJECT_ID" "upstat-probe-${{ matrix.region }}"
+
+      - name: Release the Cloud Run write lock
+        if: ${{ always() }}
+        run: .github/scripts/deploy-lock.sh release
