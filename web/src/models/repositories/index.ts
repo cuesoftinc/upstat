@@ -30,7 +30,6 @@ import type {
   ServiceCatalogEntry,
   ServiceStats,
   Slo,
-  StatusPage,
   StatusPageConfig,
   SyntheticCheck,
   SyntheticCheckInput,
@@ -186,14 +185,13 @@ export const viewsRepo = {
   remove: (id: string) => http.delete(`/v1/views/${id}`),
 };
 
-/** Public status page read (pages.md B7 — unauthenticated by design). */
-export const statusRepo = {
-  bySlug: (slug: string) => http.get<StatusPage>(`/v1/status/${slug}`),
-  /** B7 builder document — branding + ordered component list. */
-  config: () => http.get<StatusPageConfig>("/v1/status-page"),
-  updateConfig: (config: StatusPageConfig) =>
-    http.put<StatusPageConfig>("/v1/status-page", config),
-};
+/** Status page builder (pages.md B7); the public page reads server-side via status-server.ts. */ export const statusRepo =
+  {
+    /** B7 builder document — branding + ordered component list. */
+    config: () => http.get<StatusPageConfig>("/v1/status-page"),
+    updateConfig: (config: StatusPageConfig) =>
+      http.put<StatusPageConfig>("/v1/status-page", config),
+  };
 
 /** Incidents + timeline (api.md §6; pages.md B9; MI-10). */
 export const incidentsRepo = {
