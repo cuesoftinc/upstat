@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # api/query's internal surface: rule, SLO and insight history reads.
     query_url: str = ""
     internal_token: str = ""
+    # api/common's internal ingest reads (#404): watermarks + check SLI
+    # counts from Postgres, so quiet-org passes skip ClickHouse entirely.
+    common_url: str = ""
     # POST /internal/settle on Cloud Run: a Google ID token for this audience
     # from one of these service accounts (comma separated), as api/query.
     internal_audience: str = ""

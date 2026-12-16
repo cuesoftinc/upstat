@@ -46,6 +46,11 @@ type Config struct {
 
 	MonitorCapPerOrg int
 	SelfHost         bool
+
+	// CheckFlushInterval spaces the batched loads of staged check results
+	// into ClickHouse (#402); zero disables flushing entirely (rows
+	// accumulate in staging — see service.FlushStaged).
+	CheckFlushInterval time.Duration
 }
 
 // Wake targets: analytics (Python: evaluator, notifier, insights),
@@ -108,8 +113,9 @@ func Load() (*Config, error) {
 			Observability: os.Getenv("WAKE_OBSERVABILITY_URL"),
 			Query:         os.Getenv("WAKE_QUERY_URL"),
 		},
-		MonitorCapPerOrg: envInt("MONITOR_CAP_PER_ORG", 200),
-		SelfHost:         strings.EqualFold(os.Getenv("SELF_HOST"), "true"),
+		MonitorCapPerOrg:   envInt("MONITOR_CAP_PER_ORG", 200),
+		SelfHost:           strings.EqualFold(os.Getenv("SELF_HOST"), "true"),
+		CheckFlushInterval: envDuration("CHECK_FLUSH_INTERVAL", 15*time.Minute),
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
@@ -156,3 +162,12 @@ func (c *Config) Regions() []string {
 
 // RunChecksEvery is the in-process loop's period when WORKER_ENABLED.
 const RunChecksEvery = time.Minute
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
+			return d
+		}
+	}
+	return fallback
+}

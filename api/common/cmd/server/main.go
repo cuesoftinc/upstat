@@ -95,9 +95,12 @@ func run() error {
 		return err
 	}
 	if cfg.ClickHouseURL != "" {
-		ch := migrations.ClickHouse{URL: cfg.ClickHouseURL, User: cfg.ClickHouseUser, Password: cfg.ClickHousePassword,
+		ch := &migrations.ClickHouse{URL: cfg.ClickHouseURL, User: cfg.ClickHouseUser, Password: cfg.ClickHousePassword,
 			QueryUser: cfg.ClickHouseQueryUser}
-		if err := ch.Apply(ctx); err != nil {
+		// #401: ApplyClickHouse consults the Postgres ledger first and makes no
+		// ClickHouse call when the stored schema version is current, so a cold
+		// start with ClickHouse idle does not wait for it to wake.
+		if _, err := migrations.ApplyClickHouse(ctx, db.Pool, ch); err != nil {
 			return err
 		}
 	}
@@ -192,6 +195,9 @@ func run() error {
 	registerProbes(mux, db.Ping, consumer.Running)
 	mux.Handle(jobs.Path, jobs.Handler{Verifier: jobs.GoogleVerifier{}, Checks: runChecks,
 		Jobs: map[string]func(context.Context) error{jobs.PruneJob: s.Prune}})
+	// Internal ingest reads for analytics (#404): watermarks + check SLI
+	// counts from Postgres, so quiet-org passes skip ClickHouse entirely.
+	(handler.IngestReads{Token: cfg.InternalToken, Watermarks: s.IngestWatermarks, CheckCounts: s.CheckSLICounts}).Register(mux)
 	handler.NewAuthHandler(authCfg, states,
 		auth.NewGoogleSSO(authCfg.GoogleClientID, authCfg.GoogleClientSecret, authCfg.GoogleRedirectURI),
 		auth.NewHandoffService(service.Handoffs{S: s}, authCfg.SessionSecret, session.GenerateSessionToken),

@@ -81,6 +81,7 @@ class Evaluation:
         """Evaluates the SLOs when due, then every non-uptime rule, starting
         where the last pass stopped. deadline is a time.monotonic value; what
         it cuts off waits for the next pass."""
+        self._pass_seen = {}  # per-pass watermark memo (#404 review B-1)
         now_ts = self._clock()
         now = datetime.fromtimestamp(now_ts, UTC)
         done = skipped = failed = 0
@@ -136,8 +137,48 @@ class Evaluation:
         if "|" not in q:
             q += " | count()"
         signal = {"log": "logs", "trace": "traces", "metric": "metrics"}.get(rule["signal"], "")
+        advanced, seen_now = (await self._peek(rule["org_id"], signal)) if signal else (True, None)
+        if not advanced:
+            return None  # quiet org: no new data since last pass (#404)
         result = await self._query.query(rule["org_id"], q, window, now, step=f"{int(window.total_seconds())}s", signal=signal)
+        if signal:
+            await self._commit_seen(rule["org_id"], signal, seen_now)
         return last_value(result)
+
+    async def _peek(self, org_id: str, signal: str) -> tuple[bool, str | None]:
+        """(advanced, watermark) without stamping (#404 review B-1): the
+        caller stamps only after its ClickHouse query succeeds, so a failed
+        query retries next pass instead of suppressing the new data. Within
+        one run() the decision is memoized per (org, signal), so the second
+        _counts call of an SLO (recent window) and sibling rules sharing a
+        signal all see the same answer."""
+        if not signal:
+            return True, None
+        memo = getattr(self, "_pass_seen", None)
+        if memo is None:
+            memo = self._pass_seen = {}
+        key = (org_id, signal)
+        if key in memo:
+            return memo[key]
+        watermarks = getattr(self._query, "watermarks", None)
+        if watermarks is None:
+            memo[key] = (True, None)
+            return memo[key]
+        try:
+            seen_now = (await watermarks(org_id)).get("watermarks", {}).get(signal)
+        except Exception:
+            memo[key] = (True, None)
+            return memo[key]
+        if seen_now is None:
+            memo[key] = (True, None)
+            return memo[key]
+        previous = (await self._state.get(f"seen:{org_id}:{signal}") or {}).get("at")
+        memo[key] = (previous != seen_now, seen_now)
+        return memo[key]
+
+    async def _commit_seen(self, org_id: str, signal: str, seen_now: str | None) -> None:
+        if seen_now is not None:
+            await self._state.put(f"seen:{org_id}:{signal}", {"at": seen_now})
 
     async def _rule(self, rule: dict, now: datetime) -> None:
         pending = await self._state.get(f"rulepend:{rule['id']}")
@@ -174,22 +215,43 @@ class Evaluation:
 
     async def _counts(self, slo: dict, window: timedelta, now: datetime) -> tuple[float, float]:
         org, source = slo["org_id"], slo["sli_source"]
+        pending_commit = None
         if source == "check":
             if not slo.get("monitor_id"):
                 return 0, 0
+            # Postgres aggregates + staged rows first (#404); ClickHouse is
+            # only the fallback when that read is unavailable — logged, so a
+            # source flip mid-pass is diagnosable (review S-2). A successful
+            # Postgres read is authoritative even when it returns zeros.
+            counts = getattr(self._query, "check_counts", None)
+            if counts is not None:
+                try:
+                    out = await counts(org, slo["monitor_id"], now - window, now)
+                    return float(out.get("passing", 0) or 0), float(out.get("checks", 0) or 0)
+                except Exception as exc:
+                    log.warning("check SLI postgres read failed; falling back to clickhouse",
+                                extra={"slo_id": slo["id"], "error": type(exc).__name__})
             base = f"check:{slo['monitor_id']}"
             good_q, all_q, signal = f"{base} status:up | count()", f"{base} | count()", "checks"
         elif source == "latency":
+            advanced, seen_now = await self._peek(org, "traces")
+            if not advanced:
+                return 0, 0
+            pending_commit = (org, "traces", seen_now)
             filters = (slo.get("query") or "").split("|", 1)[0].strip()
             good_q, all_q, signal = f"{filters} trace.duration_ms:<={LATENCY_GOOD_MS} | count()", f"{filters} | count()", "traces"
         else:
             good, _, all_ = (slo.get("query") or "").partition(" / ")
             if not all_:
                 return 0, 0
+            # metric_ratio spans arbitrary signals: no single watermark
+            # applies, so it always queries (documented gap, #404 record).
             good_q, all_q, signal = f"{good.strip()} | count()", f"{all_.strip()} | count()", ""
         step = f"{int(window.total_seconds())}s"
         good = total(await self._query.query(org, good_q, window, now, step=step, signal=signal)) or 0.0
         all_count = total(await self._query.query(org, all_q, window, now, step=step, signal=signal)) or 0.0
+        if pending_commit is not None:
+            await self._commit_seen(*pending_commit)
         return good, all_count
 
     async def _slo(self, slo: dict, now: datetime) -> None:

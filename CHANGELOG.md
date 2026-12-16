@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Common no longer wakes ClickHouse on a cold start when the Postgres ledger shows the schema current (#401, sub-issue of #333).
 - A Valkey key prefix without a trailing colon now gets one in every service.
 - Analytics warns once per five minutes for a repeating Valkey failure.
 
 ### Added
 
+- Check results stage in Postgres and load into ClickHouse in one batched insert per flush interval; history/uptime reads merge not-yet-loaded rows (#402, sub-issue of #333).
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).
 - Dependabot updates the two Go modules together in one grouped PR, so an api/common bump no longer breaks api/query's build (#441).
 - Backend rebuilt on the system design: common, query, gateway, analytics.

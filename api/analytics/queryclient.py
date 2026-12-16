@@ -21,8 +21,9 @@ class QueryError(Exception):
 
 
 class QueryClient:
-    def __init__(self, base_url: str, internal_token: str = "", client: httpx.AsyncClient | None = None, on_cloud_run: bool = False):
+    def __init__(self, base_url: str, internal_token: str = "", client: httpx.AsyncClient | None = None, on_cloud_run: bool = False, common_url: str = ""):
         self._base = base_url.rstrip("/")
+        self._common_base = common_url.rstrip("/")
         self._token = internal_token
         self._client = client or httpx.AsyncClient(timeout=30.0)
         self._cloud = on_cloud_run
@@ -67,6 +68,29 @@ class QueryClient:
 
     async def history(self, org_id: str, monitor_id: str) -> dict:
         return await self._get(f"/internal/v1/monitors/{monitor_id}/history", {"org_id": org_id})
+
+    async def watermarks(self, org_id: str) -> dict:
+        """api/common ingest watermarks (#404) via its internal surface."""
+        return await self._get_ingest("/internal/v1/ingest-watermarks", {"org_id": org_id})
+
+    async def check_counts(self, org_id: str, monitor_id: str, start: datetime, end: datetime) -> dict:
+        """api/common Postgres check aggregates + staged rows (#404)."""
+        return await self._get_ingest("/internal/v1/check-counts", {
+            "org_id": org_id, "monitor_id": monitor_id, "from": _iso(start), "to": _iso(end)})
+
+    async def _get_ingest(self, path: str, params: dict) -> dict:
+        # Same internal surface shape as api/query, different base: common
+        # guards with X-Internal-Token. On Cloud Run _headers also carries a
+        # Google ID token, which common's ingest handler does not yet verify
+        # (shared-token only) — a missing token therefore degrades #404 to
+        # fail-open querying, loudly: log once per call site instead of
+        # silently no-oping the feature in cloud.
+        if not getattr(self, "_common_base", ""):
+            return {}
+        if not self._token and self._cloud:
+            log.warning("COMMON_URL ingest reads need INTERNAL_TOKEN on Cloud Run; watermarks fail open to querying")
+        response = await self._client.get(f"{self._common_base}{path}", params=params, headers=await self._headers())
+        return self._parse(response)
 
     async def aclose(self) -> None:
         await self._client.aclose()

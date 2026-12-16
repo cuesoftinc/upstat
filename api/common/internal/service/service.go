@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -98,6 +99,10 @@ type Services struct {
 	Now       func() time.Time
 
 	statusCache *statusCache
+
+	// flushMu/lastFlush pace the batched ClickHouse load (#402) per instance.
+	flushMu   sync.Mutex
+	lastFlush time.Time
 }
 
 func New(db *repository.DB, s store.Store, cfg *config.Config, prober Prober, telemetry Telemetry, results Results) *Services {

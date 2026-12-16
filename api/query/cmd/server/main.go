@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	// Usage months resolve in the org timezone (X-10); the image ships no zoneinfo.
 	_ "time/tzdata"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/cuesoftinc/upstat/api/common/pkg/bus"
@@ -142,7 +144,28 @@ func run() error {
 	if err := wait.Wait(ctx, startup.Dep{Name: "clickhouse", Ping: ch.Ping}, startup.Dep{Name: "kafka", Ping: consumer.Ping}); err != nil {
 		return err
 	}
-	svc := &telemetry.Service{CH: ch, Monitors: access.Monitors, Now: time.Now}
+	// Optional narrow Postgres reader (#402): DATABASE_URL connects as the
+	// read-only upstat_query role (SELECT on check_staging only, RLS-scoped
+	// per request) so history/uptime answers include not-yet-flushed rows.
+	// Unset keeps the previous ClickHouse-only answers.
+	var staged telemetry.StagedReader
+	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {
+		poolCfg, err := pgxpool.ParseConfig(databaseURL)
+		if err != nil {
+			return fmt.Errorf("DATABASE_URL: %w", err)
+		}
+		poolCfg.MaxConns = 4
+		pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+		if err != nil {
+			return fmt.Errorf("postgres (staged reads): %w", err)
+		}
+		defer pool.Close()
+		if err := wait.Wait(ctx, startup.Dep{Name: "postgres-staging", Ping: pool.Ping}); err != nil {
+			return err
+		}
+		staged = telemetry.NewPgStaged(pool)
+	}
+	svc := &telemetry.Service{CH: ch, Monitors: access.Monitors, Now: time.Now, Staged: staged}
 	api := handler.New(svc, access, handler.Internal{Audience: os.Getenv("INTERNAL_AUDIENCE"),
 		Invokers: csv(os.Getenv("INTERNAL_INVOKERS")), Token: os.Getenv("INTERNAL_TOKEN")})
 	if raw := os.Getenv("ACCESS_MAX_AGE"); raw != "" {

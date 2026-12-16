@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI):
         await producer.send(event, key, data, request_id)
         waker.soon(event)
 
-    query = QueryClient(settings.query_url, settings.internal_token, on_cloud_run=bool(os.environ.get("K_SERVICE")))
+    query = QueryClient(settings.query_url, settings.internal_token, on_cloud_run=bool(os.environ.get("K_SERVICE")), common_url=settings.common_url)
     sender = Sender(settings.brevo_api_key, settings.brevo_from_email, settings.brevo_from_name, settings.allow_private_webhooks)
     notifier = Notifier(config, working, publish, sender, settings.web_url)
     evaluator = Evaluator(config, working, publish)
