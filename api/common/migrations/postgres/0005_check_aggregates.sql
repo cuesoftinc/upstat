@@ -10,10 +10,10 @@
 --
 -- ingest_watermark: last-seen timestamp per (org, signal) where signal in
 -- ('checks','logs','traces','metrics'). 'checks' is stamped by the flush;
--- OTLP signals are stamped by usage metering (api/observability reports
--- accepted bytes per org/signal through the existing usage path; until that
--- writer lands, rows here cover checks and rules must treat a missing
--- watermark as "unknown — query" (fail-open to today's behaviour)).
+-- OTLP signals are stamped by api/observability through api/common's
+-- token-guarded internal endpoint after a successful forward. A missing
+-- watermark still means "unknown — query" (fail-open), e.g. when the
+-- observability→common call is unconfigured or failing.
 CREATE TABLE check_agg_minute (
   org_id       uuid NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
   monitor_id   uuid NOT NULL REFERENCES monitors (id) ON DELETE CASCADE,

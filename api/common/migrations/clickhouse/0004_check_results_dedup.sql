@@ -11,9 +11,12 @@
 -- first (their triggers would copy into the renamed legacy tables), the
 -- legacy tables are renamed aside, the new tables are created, history is
 -- backfilled keeping the latest row per key, the rollups are recomputed,
--- and only then is the new MV created. A crash mid-migration leaves the
--- legacy tables intact under their _legacy names for manual recovery;
--- re-running requires dropping the half-built new tables first.
+-- and only then is the new MV created. Unlike the IF NOT EXISTS files, this
+-- rebuild is one-way: a crash mid-migration is loud (the ledger is only
+-- written on success) and leaves the original rows intact under the _legacy
+-- names. To retry, drop the half-built check_results / check_uptime_daily
+-- (and the two MVs if created) in the affected database, then restart — or
+-- restore from the _legacy tables first if the backfill had started.
 
 DROP VIEW IF EXISTS check_uptime_daily_mv;
 DROP VIEW IF EXISTS check_results_mv;

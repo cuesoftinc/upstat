@@ -77,6 +77,12 @@ one:
   `INTERNAL_AUDIENCE` and `INTERNAL_INVOKERS` (the common and analytics
   service accounts). Off Cloud Run, a shared `INTERNAL_TOKEN` does the same
   job.
+- The #404 telemetry watermark POST is the exception: observability sends the
+  shared `X-Internal-Token` to common's `/internal/v1/ingest-watermark` in
+  both environments (the common handler does not verify Google ID tokens).
+  Configure `COMMON_URL` and `INTERNAL_TOKEN` on both observability services.
+  The call is best-effort with a 2 s timeout; a failure never fails ingest and
+  only makes analytics fall back to querying (with a warning).
 - The probe services and the collector have private ingress. Only common
   holds invoker on the probes; common and observability hold invoker on the
   collector.
@@ -214,10 +220,12 @@ every service:
 The row policies (migration `0003`, S-9) are written against
 `CLICKHOUSE_QUERY_USER`, so common needs that name too.
 
-Postgres staging (#402): `api/query` optionally reads not-yet-flushed check
-results from Postgres as the narrow `upstat_query` role (migration
-`0004_check_staging.sql`: `SELECT` on `check_staging` only, FORCE RLS,
-per-request org scoping). Configure with `DATABASE_URL` (provisioned by the
+Postgres staging (#402) and aggregates (#404): `api/query` optionally reads
+not-yet-flushed check results from Postgres as the narrow `upstat_query` role
+(migrations `0004_check_staging.sql` + `0005_check_aggregates.sql`: `SELECT` on
+`check_staging` and `check_agg_minute` only, FORCE RLS, per-request org
+scoping). Watermarks stay behind api/common's token-guarded internal handler.
+Configure with `DATABASE_URL` (provisioned by the
 secrets manager / IaC alongside the ClickHouse users above); unset keeps
 ClickHouse-only answers. `api/common` flushes staged rows in one batched
 insert every `CHECK_FLUSH_INTERVAL` (default `15m`).

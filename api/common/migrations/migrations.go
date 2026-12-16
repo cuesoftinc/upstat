@@ -197,8 +197,9 @@ func pendingClickHouse(ctx context.Context, ledger migrationLedger, ch *ClickHou
 }
 
 // ClickHouse applies the telemetry-plane migrations over the HTTP
-// interface. Every statement is idempotent (IF NOT EXISTS), and a
-// schema_migration table records each applied file.
+// interface. The ledger makes each *file* run once; most statements use
+// IF NOT EXISTS, but 0004 is a one-way table rebuild — see its header for
+// crash recovery. A schema_migration table records each applied file.
 type ClickHouse struct {
 	URL, User, Password string
 	// QueryUser is the read-only user the row policies bind to. A migration

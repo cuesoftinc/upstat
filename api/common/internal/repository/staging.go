@@ -119,19 +119,18 @@ func ReleaseStaged(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	return err
 }
 
-// StagedSince returns one org's not-yet-loaded rows for a monitor since a
-// time, newest first and capped (#404 SLI overlay: aggregates + staged).
-func StagedSince(ctx context.Context, tx pgx.Tx, orgID, monitorID string, since time.Time, limit int) ([]StagedResult, error) {
-	rows, err := tx.Query(ctx, `SELECT `+stagedColumnsWithAlias("")+` FROM check_staging
-		WHERE org_id = $1 AND monitor_id = $2 AND scheduled_at >= $3
-		ORDER BY scheduled_at DESC LIMIT $4`, orgID, monitorID, since, limit)
-	if err != nil {
-		return nil, err
-	}
-	return collect(rows, scanStaged)
+// StagedCounts folds not-yet-loaded rows into the check SLI inside Postgres
+// (#404 S-R4). Aggregating here rather than loading rows into Go removes the
+// old 100k cap: with CHECK_FLUSH_INTERVAL=0 or a failing collector, a long
+// backlog can no longer silently undercount a 30-day SLI.
+func StagedCounts(ctx context.Context, tx pgx.Tx, orgID, monitorID string, from, to time.Time) (checks, passing int64, err error) {
+	err = tx.QueryRow(ctx, `SELECT count(*), coalesce(count(*) FILTER (WHERE ok), 0)
+		FROM check_staging WHERE org_id = $1 AND monitor_id = $2
+		AND scheduled_at >= $3 AND scheduled_at < $4`, orgID, monitorID, from.UTC(), to.UTC()).Scan(&checks, &passing)
+	return checks, passing, err
 }
 
-// RecordFlushAggregates folds one flushed batch into the hourly aggregates
+// RecordFlushAggregates folds one flushed batch into the minute aggregates
 // and stamps the checks watermark, inside the same transaction that deletes
 // the staged rows (#404). Idempotent per batch shape: the caller deletes
 // exactly the rows it aggregates, and a re-sent batch (crash between ack
@@ -186,7 +185,7 @@ func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) 
 }
 
 // StampWatermark records that telemetry of one signal was ingested for an
-// org at `at` (usage metering path, #404). Missing rows are created;
+// org at `at` (observability's accepted-OTLP path, #404). Missing rows are created;
 // existing watermarks only move forward.
 func StampWatermark(ctx context.Context, tx pgx.Tx, orgID, signal string, at time.Time) error {
 	_, err := tx.Exec(ctx, `INSERT INTO ingest_watermark (org_id, signal, seen_at) VALUES ($1,$2,$3)

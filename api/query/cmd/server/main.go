@@ -145,8 +145,9 @@ func run() error {
 		return err
 	}
 	// Optional narrow Postgres reader (#402): DATABASE_URL connects as the
-	// read-only upstat_query role (SELECT on check_staging only, RLS-scoped
-	// per request) so history/uptime answers include not-yet-flushed rows.
+	// read-only upstat_query role (SELECT on check_staging and check_agg_minute
+	// only, RLS-scoped per request) so history/uptime answers include
+	// not-yet-flushed rows.
 	// Unset keeps the previous ClickHouse-only answers.
 	var staged telemetry.StagedReader
 	if databaseURL := os.Getenv("DATABASE_URL"); databaseURL != "" {

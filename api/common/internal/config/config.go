@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -168,6 +169,7 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 		if d, err := time.ParseDuration(v); err == nil && d >= 0 {
 			return d
 		}
+		slog.Warn("invalid duration; using default", "env", key, "value", v, "fallback", fallback)
 	}
 	return fallback
 }

@@ -7,6 +7,7 @@ import { ContractModule } from "./contract/contract.module";
 import { EventsController } from "./events/events.controller";
 import { EventsService } from "./events/events.service";
 import { HealthController } from "./health/health.controller";
+import { IngestWatermarkService } from "./ingest-watermark/ingest-watermark.service";
 import { IngressService } from "./net/ingress.service";
 import { GrpcServer } from "./otlp/grpc.server";
 import { OtlpController } from "./otlp/otlp.controller";
@@ -28,6 +29,7 @@ import { ValkeyService } from "./valkey/valkey.service";
     QuotaService,
     CollectorService,
     UsageService,
+    IngestWatermarkService,
     OtlpService,
     EventsService,
     GrpcServer,

@@ -10,7 +10,8 @@ import (
 
 // StagedReader reads not-yet-flushed check results from Postgres (#402).
 // The production implementation is narrow: a read-only role with SELECT on
-// check_staging only, scoped per request by the FORCE RLS tenant policy.
+// check_staging and check_agg_minute only, scoped per request by the FORCE
+// RLS tenant policy.
 // A nil Staged on Service disables the overlay (ClickHouse-only answers).
 type StagedReader interface {
 	Recent(ctx context.Context, orgID, monitorID string, since time.Time, limit int) ([]StagedRow, error)
@@ -85,33 +86,29 @@ func (p *pgStaged) Days(ctx context.Context, orgID string, monitorIDs []string, 
 		return nil, nil
 	}
 	err = p.inOrg(ctx, orgID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT monitor_id::text, to_char(scheduled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, ok, total_ms
+		// Fold in Postgres (#404 S-R4): one row per monitor-day instead of
+		// every staged row. Only passing latencies travel to Go (needed for
+		// the merged nearest-rank p95), so a flush backlog bounded by the
+		// caller's 24 h/90 d window cannot flood the response path.
+		rows, err := tx.Query(ctx, `SELECT monitor_id::text,
+			to_char(scheduled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+			count(*)::bigint, count(*) FILTER (WHERE ok)::bigint,
+			array_agg(total_ms ORDER BY scheduled_at) FILTER (WHERE ok)
 			FROM check_staging WHERE org_id = $1 AND monitor_id = ANY($2::uuid[]) AND scheduled_at >= $3
-			ORDER BY scheduled_at`, orgID, monitorIDs, first)
+			GROUP BY 1, 2 ORDER BY 1, 2`, orgID, monitorIDs, first)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		byKey := map[string]int{}
 		for rows.Next() {
 			var monitorID, day string
-			var ok bool
-			var totalMs float64
-			if err := rows.Scan(&monitorID, &day, &ok, &totalMs); err != nil {
+			var checks, passing int64
+			var latencies []float64
+			if err := rows.Scan(&monitorID, &day, &checks, &passing, &latencies); err != nil {
 				return err
 			}
-			key := monitorID + "|" + day
-			idx, seen := byKey[key]
-			if !seen {
-				out = append(out, StagedDay{MonitorID: monitorID, Day: day})
-				idx = len(out) - 1
-				byKey[key] = idx
-			}
-			out[idx].Checks++
-			if ok {
-				out[idx].Passing++
-				out[idx].OKTotalMs = append(out[idx].OKTotalMs, totalMs)
-			}
+			out = append(out, StagedDay{MonitorID: monitorID, Day: day, Checks: int(checks),
+				Passing: int(passing), OKTotalMs: latencies})
 		}
 		return rows.Err()
 	})

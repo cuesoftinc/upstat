@@ -61,6 +61,7 @@
   ],
   "upstat-api-observability": [
     "COLLECTOR_TIMEOUT_MS",
+    "COMMON_URL",
     "CONFIG",
     "CONFIG_MAX_AGE_SECONDS",
     "DD_VERSION",
@@ -82,6 +83,7 @@
     "INGEST_MAX_BODY_BYTES",
     "INGEST_MAX_CONCURRENT_BODIES",
     "INGEST_TRANSPORT",
+    "INTERNAL_TOKEN",
     "KAFKA_BROKERS",
     "KAFKA_PASSWORD",
     "KAFKA_SSL_CA",
@@ -112,6 +114,7 @@
   ],
   "upstat-api-observability-grpc": [
     "COLLECTOR_TIMEOUT_MS",
+    "COMMON_URL",
     "CONFIG",
     "CONFIG_MAX_AGE_SECONDS",
     "DD_VERSION",
@@ -133,6 +136,7 @@
     "INGEST_MAX_BODY_BYTES",
     "INGEST_MAX_CONCURRENT_BODIES",
     "INGEST_TRANSPORT",
+    "INTERNAL_TOKEN",
     "KAFKA_BROKERS",
     "KAFKA_PASSWORD",
     "KAFKA_SSL_CA",

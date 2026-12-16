@@ -15,6 +15,13 @@ export interface Config {
   transport: Transport;
   /** The OpenTelemetry Collector that loads ClickHouse (private). */
   collectorUrl: string;
+  /**
+   * api/common's base URL for #404 watermark stamps. Empty disables the
+   * write path (analytics then fails open to querying, loudly).
+   */
+  commonUrl: string;
+  /** Shared X-Internal-Token for the watermark stamp; empty disables it. */
+  internalToken: string;
   /** Must exceed the collector's retry budget (otel-collector.yaml: 8 s + 4 s). */
   collectorTimeoutMs: number;
   kafka: {
@@ -150,6 +157,8 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     grpcPort,
     transport,
     collectorUrl: collectorUrl.replace(/\/+$/, ""),
+    commonUrl: (env.COMMON_URL ?? "").trim().replace(/\/+$/, ""),
+    internalToken: (env.INTERNAL_TOKEN ?? "").trim(),
     collectorTimeoutMs,
     kafka: {
       brokers: list(brokers),

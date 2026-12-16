@@ -273,7 +273,7 @@ func TestCheckSLICountsMinuteWindowAndStagedOverlay(t *testing.T) {
 	}
 	checks, passing, err := e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base, base.Add(3*time.Minute))
 	if err != nil || checks != 3 || passing != 2 {
-		t.Fatalf("overlay = %d/%d (err %v), want 3/2", passing, checks, err)
+		t.Fatalf("overlay = %d/%d (err %v), want 3/2", checks, passing, err)
 	}
 	// [from,to) excludes a minute bucket whose start is before `from`, so a
 	// check inside that minute but after `from` is missed (<=1 min boundary
@@ -281,11 +281,11 @@ func TestCheckSLICountsMinuteWindowAndStagedOverlay(t *testing.T) {
 	// residual for B-1: far smaller than the hourly version's up-to-1h skew.
 	checks, passing, err = e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base.Add(30*time.Second), base.Add(3*time.Minute))
 	if err != nil || checks != 1 || passing != 1 {
-		t.Fatalf("unaligned from = %d/%d (err %v), want 1/1", passing, checks, err)
+		t.Fatalf("unaligned from = %d/%d (err %v), want 1/1", checks, passing, err)
 	}
 	checks, passing, err = e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base, base.Add(2*time.Minute))
 	if err != nil || checks != 2 || passing != 1 {
-		t.Fatalf("exclusive to = %d/%d (err %v), want 1/2", passing, checks, err)
+		t.Fatalf("exclusive to = %d/%d (err %v), want 2/1", checks, passing, err)
 	}
 	wm, err := e.s.IngestWatermarks(ctx, c.OrgID)
 	if err != nil || !wm["checks"].Equal(base.Add(time.Second)) {
@@ -298,7 +298,7 @@ func TestIngestReadsHandlerAuth(t *testing.T) {
 		name, token, header, want string
 		status                    int
 	}{
-		{"unset token", "", "", "sso_unavailable", 503},
+		{"unset token", "", "", "internal_unavailable", 503},
 		{"missing token", "secret", "", "unauthorized", 401},
 		{"wrong token", "secret", "wrong", "unauthorized", 401},
 	} {
@@ -315,6 +315,50 @@ func TestIngestReadsHandlerAuth(t *testing.T) {
 				t.Fatalf("status %d body %s, want %d %s", w.Code, w.Body.String(), tc.status, tc.want)
 			}
 		})
+	}
+}
+
+func TestIngestWatermarkStampHandler(t *testing.T) {
+	called := []string{}
+	mux := http.NewServeMux()
+	(handler.IngestReads{Token: "secret", Stamp: func(_ context.Context, org, signal string) error {
+		called = append(called, org+"/"+signal)
+		return nil
+	}}).Register(mux)
+	post := func(body, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/internal/v1/ingest-watermark", strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("X-Internal-Token", token)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	for _, body := range []string{
+		`{"org_id":"org","signal":"checks"}`,
+		`{"org_id":"org"}`,
+		`{"org_id":"","signal":"logs"}`,
+	} {
+		w := post(body, "secret")
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "bad_shape") {
+			t.Fatalf("%s: status %d body %s", body, w.Code, w.Body.String())
+		}
+	}
+	if len(called) != 0 {
+		t.Fatalf("invalid stamps reached the service: %v", called)
+	}
+	if w := post(`{"org_id":"org","signal":"logs"}`, "wrong"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d", w.Code)
+	}
+	if w := post(`{"org_id":"org","signal":"traces"}`, "secret"); w.Code != http.StatusOK {
+		t.Fatalf("valid stamp status = %d body %s", w.Code, w.Body.String())
+	}
+	// A client-supplied timestamp is ignored: the service stamps server time.
+	if w := post(`{"org_id":"org","signal":"logs","seen_at":"2020-01-01T00:00:00Z"}`, "secret"); w.Code != http.StatusOK {
+		t.Fatalf("stamp with extra field status = %d body %s", w.Code, w.Body.String())
+	}
+	if len(called) != 2 || called[1] != "org/logs" {
+		t.Fatalf("stamps = %v, want [org/traces org/logs]", called)
 	}
 }
 

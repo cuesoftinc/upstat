@@ -9,6 +9,16 @@ import (
 	"github.com/cuesoftinc/upstat/api/common/internal/repository"
 )
 
+// RecordIngestWatermark stamps a telemetry signal as ingested now (#404
+// S-R1). Called by observability after it has accepted and forwarded OTLP
+// data; the stored time is server-generated, so an internal caller cannot
+// make a quiet org look active or backdate activity.
+func (s *Services) RecordIngestWatermark(ctx context.Context, orgID, signal string) error {
+	return s.DB.AsOrg(ctx, orgID, func(tx pgx.Tx) error {
+		return repository.StampWatermark(ctx, tx, orgID, signal, time.Now().UTC())
+	})
+}
+
 // IngestWatermarks returns one org's last-ingested timestamps by signal
 // (#404): analytics compares them against its last pass to skip ClickHouse
 // queries for quiet orgs. A missing signal means "unknown — query".
@@ -32,19 +42,12 @@ func (s *Services) CheckSLICounts(ctx context.Context, orgID, monitorID string, 
 		if err != nil {
 			return err
 		}
-		staged, err := repository.StagedSince(ctx, tx, orgID, monitorID, from, 100000)
+		stagedChecks, stagedPassing, err := repository.StagedCounts(ctx, tx, orgID, monitorID, from, to)
 		if err != nil {
 			return err
 		}
-		for _, r := range staged {
-			if !r.ScheduledAt.Before(to) {
-				continue
-			}
-			checks++
-			if r.OK {
-				passing++
-			}
-		}
+		checks += stagedChecks
+		passing += stagedPassing
 		return nil
 	})
 	return checks, passing, err

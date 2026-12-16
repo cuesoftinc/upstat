@@ -28,6 +28,7 @@ Natively: `make run-analytics`.
 | --- | --- |
 | `KAFKA_BROKERS` | Kafka brokers for the shared config/result lanes |
 | `QUERY_URL` | Base URL of `api/query` (default `http://localhost:8083`) |
+| `COMMON_URL` | Base URL of `api/common` internal ingest reads (watermarks, check SLI counts); empty disables the #404 skip (fail-open) |
 | `INTERNAL_TOKEN` | Shared secret for internal `api/query` and `api/common` calls |
 | `STORAGE_*` | Object store for insight artifacts (GCS in cloud, S3 locally) |
 | `REDIS_HOST` | Evaluator working state; empty keeps it in memory (one instance) |

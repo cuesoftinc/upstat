@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -39,6 +40,75 @@ func TestClickHouseApplies(t *testing.T) {
 		}
 		if err := ch.applyPending(context.Background(), pending, func(string) error { return nil }); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// TestCheckDedupRebuildCollapsesResends is the real-ClickHouse smoke for the
+// one-way 0004 rebuild (audit B-R2): a duplicate batch in the old MergeTree
+// must collapse to one row under FINAL and recompute the daily rollup. It
+// runs in a throwaway database so the dev/test ClickHouse data is untouched.
+func TestCheckDedupRebuildCollapsesResends(t *testing.T) {
+	base := testenv.Require(t, "CLICKHOUSE_TEST_URL")
+	ctx := context.Background()
+	db := fmt.Sprintf("upstat_dedup_smoke_%d", rand.Int63())
+	ch := &ClickHouse{URL: base, User: os.Getenv("CLICKHOUSE_TEST_USER"), Password: os.Getenv("CLICKHOUSE_TEST_PASSWORD")}
+	ch.defaults()
+	if err := ch.exec(ctx, `CREATE DATABASE `+db); err != nil {
+		t.Fatalf("create smoke database: %v", err)
+	}
+	t.Cleanup(func() { _ = ch.exec(context.Background(), `DROP DATABASE IF EXISTS `+db) })
+	u, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("database", db)
+	u.RawQuery = q.Encode()
+	ch.URL = u.String()
+
+	apply := func(name string) {
+		t.Helper()
+		raw, err := files.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stmt := range Statements(string(raw)) {
+			if err := ch.exec(ctx, stmt); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+	}
+	apply("clickhouse/0001_telemetry.sql")
+	// Same (org, monitor, tick, region), two checked_at values: the re-sent
+	// row must win under ReplacingMergeTree(checked_at).
+	insert := `INSERT INTO check_results
+		(org_id, monitor_id, tick_id, region, scheduled_at, checked_at, ok, cause, status_code,
+		 dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, cert_not_after)
+		VALUES ('org', 'mon', 'tick', 'region', '2026-12-16 10:00:00', '2026-12-16 10:00:10', 0, '', 200,
+		        1, 1, 1, 1, 1, NULL),
+		       ('org', 'mon', 'tick', 'region', '2026-12-16 10:00:00', '2026-12-16 10:00:20', 1, '', 200,
+		        1, 1, 1, 1, 1, NULL)`
+	if err := ch.exec(ctx, insert); err != nil {
+		t.Fatalf("insert duplicate batch: %v", err)
+	}
+	before, err := ch.query(ctx, `SELECT count() FROM check_results`)
+	if err != nil || strings.TrimSpace(before) != "2" {
+		t.Fatalf("pre-migration rows = %q (err %v), want 2", strings.TrimSpace(before), err)
+	}
+	apply("clickhouse/0004_check_results_dedup.sql")
+
+	for _, tc := range []struct{ query, want string }{
+		{`SELECT count(), sum(ok) FROM check_results FINAL`, "1\t1"},
+		{`SELECT sum(checks), sum(passing) FROM check_uptime_daily`, "1\t1"},
+		{`SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '%_legacy'`, "0"},
+	} {
+		got, err := ch.query(ctx, tc.query)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.query, err)
+		}
+		if strings.TrimSpace(got) != tc.want {
+			t.Fatalf("%s = %q, want %q", tc.query, strings.TrimSpace(got), tc.want)
 		}
 	}
 }

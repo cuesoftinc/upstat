@@ -9,6 +9,7 @@ import {
   type IngestKey,
 } from "../config-cache/config-cache.service";
 import { ApiError, unavailable } from "../errors/api-error";
+import { IngestWatermarkService } from "../ingest-watermark/ingest-watermark.service";
 import { QuotaService } from "../quota/quota.service";
 import { UsageService } from "../usage/usage.service";
 
@@ -33,6 +34,7 @@ export class OtlpService {
     private readonly quota: QuotaService,
     private readonly collector: CollectorService,
     private readonly usage: UsageService,
+    private readonly watermark: IngestWatermarkService,
   ) {}
 
   /**
@@ -137,6 +139,10 @@ export class OtlpService {
           error: (error as Error).message,
         });
       }
+      // #404 S-R1: stamp before answering so a request that is never
+      // followed by another still marks the org active. Best-effort: a
+      // failed stamp must not fail an ingest that ClickHouse accepted.
+      await this.watermark.stamp(key.org_id, signal);
       await this.usage.flushDue();
     }
     return forwarded;
