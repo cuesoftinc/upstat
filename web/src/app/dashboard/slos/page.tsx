@@ -23,6 +23,7 @@ export default function SlosPage() {
     error: loadError,
     reload,
     create,
+    createBurnRules,
   } = useSlosController();
   const monitors = useMonitorsController();
   const [source, setSource] = useState<string | null>(null);
@@ -109,7 +110,14 @@ export default function SlosPage() {
         <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(data ?? []).map((slo) => (
             <li key={slo.id} className="min-w-0">
-              <SLOCard slo={slo} />
+              <SLOCard
+                slo={slo}
+                onCreateBurnRules={(s) =>
+                  void createBurnRules(s).catch(() =>
+                    setError("Could not create the burn-rate monitors."),
+                  )
+                }
+              />
             </li>
           ))}
         </ul>
