@@ -190,7 +190,7 @@ func newEnv(t *testing.T) *env {
 	}
 	prober := &fakeProber{fail: map[string]bool{}}
 	results := &fakeResults{}
-	cfg := &config.Config{Probes: map[string]string{"us-central1": "http://p1", "us-east4": "http://p2"}, MonitorCapPerOrg: 5}
+	cfg := &config.Config{Probes: map[string]string{"us-central1": "http://p1", "us-east4": "http://p2"}, MonitorCapPerOrg: 5, OTLPEndpoint: "http://collector"}
 	telemetry := &fakeTelemetry{hasData: true}
 	return &env{s: service.New(db, blobs, cfg, prober, telemetry, results), db: db, blobs: blobs, prober: prober, results: results, telemetry: telemetry}
 }
@@ -583,10 +583,11 @@ func TestFlushStagedRetainsRowsOnFailure(t *testing.T) {
 		})
 		return n
 	}
-	// Both regions answered (no failures): 2 staged rows. RunChecks' own
-	// maybeFlush may already have flushed them (interval zero in tests
-	// means first-call due); flush explicitly to a known state.
-	_ = e.s.FlushStaged(ctx)
+	// Flush explicitly to a known state and assert it succeeded (a swallowed
+	// error here previously hid the empty-endpoint flush guard, audit B-1).
+	if err := e.s.FlushStaged(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if got := countStaged(); got != 0 {
 		t.Fatalf("staged after first flush = %d; want 0", got)
 	}
@@ -598,7 +599,6 @@ func TestFlushStagedRetainsRowsOnFailure(t *testing.T) {
 	if err := e.s.RunChecks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	before := e.results.sendCalls()
 	e.results.setFail(true)
 	if err := e.s.FlushStaged(ctx); err == nil {
 		t.Fatal("flush with a failing collector must error")
@@ -621,7 +621,6 @@ func TestFlushStagedRetainsRowsOnFailure(t *testing.T) {
 	if got := e.results.sendCalls(); got != calls {
 		t.Fatalf("empty-tray flush called Send: calls %d -> %d", calls, got)
 	}
-	_ = before
 }
 
 func transition(m *model.Monitor, org string, seq int, from, to string) json.RawMessage {

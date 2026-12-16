@@ -348,11 +348,12 @@ func TestDeferredRowPolicyDoesNotWakeClickHouse(t *testing.T) {
 	fake := &fakeClickHouse{userCount: "1"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
-	// 0001 and 0002 are recorded; only the query-user file is pending, and no
-	// query user is configured on this start.
+	// 0001, 0002 and 0004 are recorded; only the query-user file is pending,
+	// and no query user is configured on this start.
 	ledger := &fakeLedger{done: map[string]bool{
-		"clickhouse/0001_telemetry.sql": true,
-		"clickhouse/0002_tenancy.sql":   true,
+		"clickhouse/0001_telemetry.sql":           true,
+		"clickhouse/0002_tenancy.sql":             true,
+		"clickhouse/0004_check_results_dedup.sql": true,
 	}}
 	if err := startApply(t, ledger, &ClickHouse{URL: srv.URL}); err != nil {
 		t.Fatal(err)
@@ -367,6 +368,7 @@ func TestClickHouseAlreadyAppliedBackfillsPostgres(t *testing.T) {
 		"clickhouse/0001_telemetry.sql",
 		"clickhouse/0002_tenancy.sql",
 		"clickhouse/0003_row_policies.sql",
+		"clickhouse/0004_check_results_dedup.sql",
 	}
 	counts := map[string]string{}
 	for _, v := range versions {
@@ -531,9 +533,10 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 	// S1: with a query user and ClickHouse already holding every file
 	// (count>0), DDL is skipped but Postgres is backfilled.
 	fake.counts = map[string]string{
-		"clickhouse/0001_telemetry.sql":    "1",
-		"clickhouse/0002_tenancy.sql":      "1",
-		"clickhouse/0003_row_policies.sql": "1",
+		"clickhouse/0001_telemetry.sql":           "1",
+		"clickhouse/0002_tenancy.sql":             "1",
+		"clickhouse/0003_row_policies.sql":        "1",
+		"clickhouse/0004_check_results_dedup.sql": "1",
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM schema_migration WHERE version LIKE 'clickhouse/%'`); err != nil {
 		t.Fatal(err)

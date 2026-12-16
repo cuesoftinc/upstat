@@ -258,7 +258,7 @@ const (
 // in this flush instead of one batch per interval.
 func (s *Services) FlushStaged(ctx context.Context) error {
 	if s.Results == nil {
-		return nil
+		return fmt.Errorf("staged check results cannot flush: no results sender configured")
 	}
 	// FlushStaged must never treat a missing endpoint as an acknowledgement:
 	// clients.Results.Send returns nil for an empty endpoint (best-effort

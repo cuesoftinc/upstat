@@ -38,9 +38,6 @@ type StagedResult struct {
 	CertNotAfter *time.Time
 }
 
-const stagedColumns = `id, tick_id, monitor_id, org_id, region, scheduled_at, checked_at, ok, cause,
-	status_code, dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, cert_not_after`
-
 func scanStaged(r pgx.Row) (*StagedResult, error) {
 	var s StagedResult
 	return &s, r.Scan(&s.ID, &s.TickID, &s.MonitorID, &s.OrgID, &s.Region, &s.ScheduledAt, &s.CheckedAt, &s.OK, &s.Cause,

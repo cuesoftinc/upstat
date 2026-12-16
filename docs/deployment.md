@@ -222,6 +222,14 @@ secrets manager / IaC alongside the ClickHouse users above); unset keeps
 ClickHouse-only answers. `api/common` flushes staged rows in one batched
 insert every `CHECK_FLUSH_INTERVAL` (default `15m`).
 
+**Ordering constraint:** the `upstat_query` role must exist *before* the
+first deploy whose migrations include `0004` — its `GRANT` fails the whole
+migration otherwise (a role cannot be created by the app user running
+migrations). Provision the role in IaC/init first, then roll `api/common`.
+A flush counts the collector's HTTP 200 as loaded; materialization into
+`check_results` follows asynchronously, so a brief window exists where a
+row is in neither store's read answer (documented residual, #402 audit S-3).
+
 ## 6. Self-host
 
 - **Compose** (`docker-compose.yml`): every service runs all the time

@@ -81,13 +81,15 @@ func (s *Service) days(ctx context.Context, orgID string, ids []string, n int) (
 		total[id] = tally{tot.checks + t.checks, tot.passing + t.passing}
 	}
 	// Overlay staged rows (#402): flushed rows are deleted from staging, so
-	// tallies add without double-counting in the steady state. The
-	// ack/delete race window (a batch acked by ClickHouse but not yet
-	// deleted) can briefly double-count a day bucket and enter the p95
-	// sample twice; the window is milliseconds and self-corrects on delete,
-	// but a re-sent batch after a crash between ack and delete cannot be
-	// detected from aggregates alone — see staging.go. A staged-read error
-	// degrades to ClickHouse-only answers (logged) rather than failing.
+	// tallies add without double-counting in the steady state. Two residual
+	// windows remain, both bounded: (a) the collector-ack/delete gap, where
+	// a row briefly exists in both stores (tick-deduped in History; day
+	// buckets may over-count for milliseconds); (b) a crash after ack but
+	// before delete re-sends the batch — ClickHouse collapses re-sends via
+	// ReplacingMergeTree on (tick_id, region) (migration 0004), so the
+	// steady-state rollups self-heal, but rows already summed into
+	// check_uptime_daily by the MV before the collapse are not retracted.
+	// A staged-read error degrades to ClickHouse-only answers (logged).
 	if s.Staged != nil {
 		staged, err := s.Staged.Days(ctx, orgID, ids, first)
 		if err != nil {
@@ -133,7 +135,7 @@ func (s *Service) History(ctx context.Context, orgID, monitorID string) (*Histor
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.CH.Rows(ctx, orgID, `SELECT tick_id, region, ok, status_code, total_ms, checked_at, cause FROM check_results
+	rows, err := s.CH.Rows(ctx, orgID, `SELECT tick_id, region, ok, status_code, total_ms, checked_at, cause FROM check_results FINAL
 		WHERE org_id = {o:String} AND monitor_id = {m:String} AND scheduled_at >= {f:DateTime64(3)}
 		ORDER BY scheduled_at DESC LIMIT 50`, map[string]string{"o": orgID, "m": monitorID, "f": ts(s.Now().Add(-7 * 24 * time.Hour))})
 	if err != nil {
@@ -196,7 +198,7 @@ func (s *Service) Uptime(ctx context.Context, orgID string, ids []string, n int)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, quantile(0.95)(total_ms) AS p95 FROM check_results
+	rows, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, quantile(0.95)(total_ms) AS p95 FROM check_results FINAL
 		WHERE org_id = {o:String} AND monitor_id IN {ids:Array(String)} AND scheduled_at >= {f:DateTime64(3)} AND ok GROUP BY monitor_id`,
 		map[string]string{"o": orgID, "f": ts(s.Now().Add(-24 * time.Hour)), "ids": chdb.ArrayParam(ids)})
 	if err != nil {
@@ -208,9 +210,10 @@ func (s *Service) Uptime(ctx context.Context, orgID string, ids []string, n int)
 		p95[chdb.Str(r["monitor_id"])] = &v
 	}
 	// Merged p95 over the 24 h window (#402): fetch the raw passing samples
-	// from ClickHouse and merge the staged ones; the quantile is then a true
-	// quantile of the union. Falls back to the pre-aggregated p95 when no
-	// staged rows exist (the common case keeps one aggregate query).
+	// from ClickHouse (FINAL: re-sends already collapsed by migration 0004)
+	// and merge the staged ones; the quantile is then the true nearest-rank
+	// p95 of the union. Falls back to the pre-aggregated p95 when no staged
+	// rows exist (the common case keeps one aggregate query).
 	if s.Staged != nil {
 		staged, err := s.Staged.Days(ctx, orgID, ids, s.Now().Add(-24*time.Hour))
 		if err != nil {
@@ -227,7 +230,7 @@ func (s *Service) Uptime(ctx context.Context, orgID string, ids []string, n int)
 				}
 			}
 			if hasStaged {
-				raw, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, total_ms FROM check_results
+				raw, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, total_ms FROM check_results FINAL
 					WHERE org_id = {o:String} AND monitor_id IN {ids:Array(String)} AND scheduled_at >= {f:DateTime64(3)} AND ok`,
 					map[string]string{"o": orgID, "f": ts(s.Now().Add(-24 * time.Hour)), "ids": chdb.ArrayParam(ids)})
 				if err != nil {
