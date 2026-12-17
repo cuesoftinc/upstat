@@ -89,13 +89,16 @@ type Results interface {
 }
 
 type Services struct {
-	DB        *repository.DB
-	Store     store.Store
-	Config    *config.Config
-	Prober    Prober
-	Telemetry Telemetry
-	Results   Results
-	Now       func() time.Time
+	DB     *repository.DB
+	Store  store.Store
+	Config *config.Config
+	// VerificationSecret keys email-channel code digests when
+	// Config.VerificationSecret is unset (server passes the session secret).
+	VerificationSecret string
+	Prober             Prober
+	Telemetry          Telemetry
+	Results            Results
+	Now                func() time.Time
 
 	statusCache *statusCache
 }

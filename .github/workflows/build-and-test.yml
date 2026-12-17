@@ -190,7 +190,7 @@ jobs:
         run: go vet ./...
 
       - name: Tests (grammar corpus + ClickHouse integration)
-        run: go test ./...
+        run: go test -count=1 ./...
         env:
           CLICKHOUSE_TEST_URL: http://localhost:8123/
           CLICKHOUSE_TEST_USER: default
@@ -314,6 +314,9 @@ jobs:
 
       - name: Check
         run: make check-dd-version
+
+      - name: Check deploy jobs hold the Cloud Run write lock
+        run: python3 .github/scripts/check-deploy-lock.py
 
   helm:
     name: deploy/helm · lint + template
