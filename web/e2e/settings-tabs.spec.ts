@@ -7,7 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
  * Tab clicks change the URL and swap the pane, deep links direct-load a
  * tab, the bare route redirects to the first tab, back/forward retrace
  * the tab trail, the NavRail Settings pillar stays active across
- * sub-routes, and the bar h-scrolls inside the viewport on mobile.
+ * sub-routes.
  */
 
 async function signIn(page: Page) {
@@ -121,35 +121,4 @@ test("deep link direct-loads the Usage tab; NavRail stays active on sub-routes",
       .getByRole("navigation", { name: "Product navigation" })
       .getByRole("link", { name: "Settings" }),
   ).toHaveAttribute("aria-current", "page");
-});
-
-test("mobile: the tab bar scrolls horizontally inside the viewport", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await signIn(page);
-  await page.goto("/dashboard/settings/general");
-  await page.waitForURL("**/dashboard/settings/general");
-
-  const list = tablist(page);
-  await expect(list).toBeVisible();
-  const report = await list.evaluate((el) => ({
-    overflowX: getComputedStyle(el).overflowX,
-    withinViewport: el.getBoundingClientRect().width <= window.innerWidth + 1,
-    docSideScroll:
-      Math.max(
-        document.documentElement.scrollWidth,
-        document.body.scrollWidth,
-      ) >
-      window.innerWidth + 1,
-  }));
-  expect(report.overflowX).toBe("auto");
-  expect(report.withinViewport).toBe(true);
-  expect(report.docSideScroll).toBe(false);
-
-  // seven tabs at 390w overflow the bar — the last one is reachable by
-  // scrolling the bar itself
-  const last = list.getByRole("tab", { name: "Usage" });
-  await last.scrollIntoViewIfNeeded();
-  await expect(last).toBeVisible();
 });

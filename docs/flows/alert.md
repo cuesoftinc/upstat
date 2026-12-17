@@ -10,12 +10,19 @@
 | Kind | Config | Verification |
 | --- | --- | --- |
 | Webhook | URL (https only) + optional secret | "Verify" sends a signed test event; channel unusable until a 2xx returns (`verified: true`) |
-| Email (Brevo REST API, X-7 — no SMTP) | address | 6-digit code mailed; entered in-app; 15min expiry, 3 attempts |
+| Email (Brevo REST API, X-7 — no SMTP) | address | 6-digit code mailed; entered in-app via `POST /v1/channels/{id}/verify/confirm`; 15min expiry, 3 attempts |
 
 - Channels are owner-scoped and reusable across monitors.
+- Email verification changes the channel to `verified` only after the code is
+  confirmed. Unverified email channels are skipped during alert dispatch; a
+  code send accepted by Brevo does not verify the mailbox.
 - Webhook signing: `X-Upstat-Signature: hex(hmac-sha256(secret, body))` +
   `X-Upstat-Timestamp`; consumers must reject >5min skew (documented in
   UPS-003 setup docs).
+- Webhook signing secret: returned once on channel create (and on explicit
+  rotate) as `signing_secret`; it is never returned by list/get. Rotating a
+  webhook secret replaces the stored secret and resets the channel to
+  `unverified` (re-verify before relying on it).
 - Failing channels: 5 consecutive **dispatch-level failures** (post-retry
   `failed` rows) → `degraded` badge + email-to-owner + banner; resets on the
   first `delivered`. Email (Brevo API) failures use the same ladder/timeout as

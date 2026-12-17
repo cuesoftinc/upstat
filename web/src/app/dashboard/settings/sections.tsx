@@ -5,7 +5,7 @@
  * /dashboard/settings/<tab> (ratified 2026-07-20, §4 route map).
  * Views render controller state only; all mutations ride the controllers.
  */
-
+import { RequestError } from "@/components/ui/RequestError";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { APIKeyRow } from "@/components/ui/APIKeyRow";
@@ -18,8 +18,12 @@ import { SettingsRow } from "@/components/ui/SettingsRow";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { Toast } from "@/components/ui/Toast";
+import { VerifyChannelModal } from "@/components/ui/VerifyChannelModal";
 import type { ApiKeyWithSecret, KeyScope, MemberRole } from "@/models";
-import { useAlertsController } from "@/controllers/alerts";
+import {
+  useAlertsController,
+  useChannelVerification,
+} from "@/controllers/alerts";
 import { useOrgController } from "@/controllers/onboarding";
 import { useSettingsController } from "@/controllers/settings";
 import { useColorVision } from "@/design/ColorVisionProvider";
@@ -56,7 +60,7 @@ const FALLBACK_TIMEZONES = [
 ];
 
 export function OrgSection() {
-  const { data: org, loading, update } = useOrgController();
+  const { data: org, loading, error, reload, update } = useOrgController();
   const [name, setName] = useState<string | null>(null);
   const [weeklyReport, setWeeklyReport] = useState(true);
   const [saved, setSaved] = useState(false);
@@ -70,9 +74,17 @@ export function OrgSection() {
     return zones.map((z) => ({ value: z, label: z }));
   }, []);
 
+  if (error && !org)
+    return (
+      <RequestError
+        error={error}
+        onRetry={reload}
+        what="organization settings"
+      />
+    );
+
   if (loading || !org)
     return <Skeleton kind="panel-axis" style={{ height: 180 }} />;
-
   const effectiveName = name ?? org.name;
   const pulse = () => {
     setSaved(true);
@@ -189,9 +201,14 @@ export function KeysSection({
       <SectionHeading id={isProperties ? "properties-heading" : "keys-heading"}>
         {isProperties ? "Property keys (RUM)" : "API keys & ingestion tokens"}
       </SectionHeading>
-
       {keys.loading ? (
         <Skeleton kind="line" />
+      ) : keys.error ? (
+        <RequestError
+          error={keys.error}
+          onRetry={keys.reload}
+          what={isProperties ? "property keys" : "API keys"}
+        />
       ) : list.length === 0 ? (
         <p className="text-[13px] leading-[1.45] text-text-2">
           {isProperties
@@ -319,6 +336,12 @@ export function MembersSection() {
       <SectionHeading id="members-heading">Members &amp; roles</SectionHeading>
       {members.loading ? (
         <Skeleton kind="line" />
+      ) : members.error ? (
+        <RequestError
+          error={members.error}
+          onRetry={members.reload}
+          what="members"
+        />
       ) : (
         <ul className="flex flex-col">
           {(members.data ?? []).map((member) => (
@@ -378,7 +401,9 @@ export function MembersSection() {
 
 export function IntegrationsSection() {
   const perms = usePermissions();
-  const { channels, verifyChannel, removeChannel } = useAlertsController();
+  const alerts = useAlertsController();
+  const { channels, removeChannel } = alerts;
+  const verification = useChannelVerification(alerts);
   return (
     <section
       aria-labelledby="integrations-heading"
@@ -387,6 +412,12 @@ export function IntegrationsSection() {
       <SectionHeading id="integrations-heading">Integrations</SectionHeading>
       {channels.loading ? (
         <Skeleton kind="line" />
+      ) : channels.error ? (
+        <RequestError
+          error={channels.error}
+          onRetry={channels.reload}
+          what="integrations"
+        />
       ) : (
         <ul className="flex flex-col gap-2">
           {(channels.data ?? []).map((channel) => (
@@ -395,12 +426,25 @@ export function IntegrationsSection() {
                 verifyDenied={perms.denied("channel.verify")}
                 deleteDenied={perms.denied("channel.delete")}
                 channel={channel}
-                onVerify={() => void verifyChannel(channel.id)}
+                onVerify={() => void verification.start(channel)}
                 onDelete={() => void removeChannel(channel.id)}
               />
             </li>
           ))}
         </ul>
+      )}
+      {verification.state && (
+        <VerifyChannelModal
+          open
+          target={verification.state.channel.target}
+          mode={verification.state.mode}
+          busy={verification.state.busy}
+          error={verification.state.error}
+          notice={verification.state.notice}
+          onSubmit={(code) => void verification.submit(code)}
+          onResend={() => void verification.resend()}
+          onClose={verification.cancel}
+        />
       )}
     </section>
   );

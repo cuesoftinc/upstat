@@ -28,6 +28,9 @@ type Config struct {
 	QueryURL string
 	// InternalToken signs calls to api/query off Cloud Run (self-host).
 	InternalToken string
+	// VerificationSecret keys the HMAC digest of email-channel codes.
+	// Callers fall back to the auth session secret when it is empty.
+	VerificationSecret string
 	// OTLPEndpoint is the OpenTelemetry Collector that loads ClickHouse:
 	// common sends each check result there as an OTLP log (X-11).
 	OTLPEndpoint string
@@ -93,11 +96,12 @@ func Load() (*Config, error) {
 			Password: os.Getenv("REDIS_PASSWORD"),
 			TLS:      strings.EqualFold(os.Getenv("REDIS_TLS"), "true"),
 			DB:       envInt("REDIS_DB", 0),
-			Prefix:   envOr("REDIS_KEY_PREFIX", "upstat:"),
+			Prefix:   keyPrefix(envOr("REDIS_KEY_PREFIX", "upstat:")),
 		},
 		Probes:              parseProbes(os.Getenv("PROBE_URLS")),
 		QueryURL:            strings.TrimRight(os.Getenv("QUERY_URL"), "/"),
 		InternalToken:       os.Getenv("INTERNAL_TOKEN"),
+		VerificationSecret:  os.Getenv("VERIFICATION_SECRET"),
 		OTLPEndpoint:        strings.TrimRight(os.Getenv("OTLP_LOADER_ENDPOINT"), "/"),
 		ClickHouseURL:       strings.TrimRight(os.Getenv("CLICKHOUSE_URL"), "/"),
 		ClickHouseUser:      envOr("CLICKHOUSE_MIGRATE_USER", "default"),
@@ -111,6 +115,9 @@ func Load() (*Config, error) {
 		MonitorCapPerOrg: envInt("MONITOR_CAP_PER_ORG", 200),
 		SelfHost:         strings.EqualFold(os.Getenv("SELF_HOST"), "true"),
 	}
+	if cfg.VerificationSecret != "" && len(cfg.VerificationSecret) < minSecretLength {
+		return nil, errors.New("VERIFICATION_SECRET must be at least 32 characters when set")
+	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
 	}
@@ -118,6 +125,14 @@ func Load() (*Config, error) {
 		return nil, errors.New("STORAGE_BUCKET is required")
 	}
 	return cfg, nil
+}
+
+// keyPrefix ends a non-empty Valkey key prefix with a colon; an empty one stays empty.
+func keyPrefix(p string) string {
+	if p == "" || strings.HasSuffix(p, ":") {
+		return p
+	}
+	return p + ":"
 }
 
 // parseProbes reads region=url pairs; a bare URL is region "local".

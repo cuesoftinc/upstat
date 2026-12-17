@@ -117,10 +117,16 @@ func RequeueFailedOutbox(ctx context.Context, tx pgx.Tx, maxAttempts int, wait t
 }
 
 // PruneOutbox deletes published rows older than olderThan, and failed rows
-// older than failedFor.
+// older than failedFor. Verify_requested rows carry a plaintext email code,
+// so published ones are deleted after one hour and failed ones after a day
+// instead of the generic windows: the code expires in fifteen minutes, long
+// before either, and a failed row requeued later can only fail delivery.
 func PruneOutbox(ctx context.Context, tx pgx.Tx, olderThan, failedFor time.Duration) (int64, error) {
-	tag, err := tx.Exec(ctx, `DELETE FROM outbox WHERE published_at < now() - make_interval(secs => $1)
-		OR (published_at IS NULL AND failed_at < now() - make_interval(secs => $2))`, olderThan.Seconds(), failedFor.Seconds())
+	tag, err := tx.Exec(ctx, `DELETE FROM outbox WHERE (published_at < now() - make_interval(secs => $1) AND event <> $3)
+		OR (published_at < now() - make_interval(secs => $4) AND event = $3)
+		OR (published_at IS NULL AND failed_at < now() - make_interval(secs => $2) AND event <> $3)
+		OR (published_at IS NULL AND failed_at < now() - make_interval(secs => $5) AND event = $3)`,
+		olderThan.Seconds(), failedFor.Seconds(), bus.EventVerifyRequested, time.Hour.Seconds(), (24 * time.Hour).Seconds())
 	return tag.RowsAffected(), err
 }
 

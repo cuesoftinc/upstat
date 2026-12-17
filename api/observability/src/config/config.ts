@@ -91,6 +91,10 @@ const positive = (
   return value;
 };
 
+/** A non-empty Valkey key prefix ends with a colon; an empty one stays empty. */
+export const keyPrefix = (prefix: string): string =>
+  prefix === "" || prefix.endsWith(":") ? prefix : `${prefix}:`;
+
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
   const missing: string[] = [];
   const brokers = required(env, "KAFKA_BROKERS", missing);
@@ -169,7 +173,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
       password: env.REDIS_PASSWORD ?? "",
       tls: env.REDIS_TLS === "true",
       db: Number(env.REDIS_DB ?? 0),
-      prefix: env.REDIS_KEY_PREFIX ?? "upstat:",
+      prefix: keyPrefix(env.REDIS_KEY_PREFIX ?? "upstat:"),
       required: redisRequired,
     },
     bytesPerSecond: Number(env.INGEST_BYTES_PER_SECOND ?? 2_000_000),

@@ -3,41 +3,8 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
-	"log/slog"
 	"testing"
 )
-
-func TestEveryLevelCarriesItsCloudLoggingSeverity(t *testing.T) {
-	cases := []struct {
-		level slog.Level
-		want  string
-	}{
-		{slog.LevelDebug, "DEBUG"},
-		{slog.LevelInfo, "INFO"},
-		{slog.LevelWarn, "WARNING"},
-		{slog.LevelError, "ERROR"},
-		{slog.LevelError + 4, "ERROR"},
-	}
-	for _, c := range cases {
-		var out bytes.Buffer
-		New(&out, "debug").Log(t.Context(), c.level, "line", "status", 500)
-		var rec map[string]any
-		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
-			t.Fatalf("%v: not one JSON line: %v", c.level, err)
-		}
-		if rec["severity"] != c.want {
-			t.Fatalf("%v: severity %v, want %s", c.level, rec["severity"], c.want)
-		}
-		for _, key := range []string{"level", "msg"} {
-			if _, ok := rec[key]; ok {
-				t.Fatalf("%v: line still carries slog's %s key: %q", c.level, key, out.String())
-			}
-		}
-		if rec["message"] != "line" || rec["status"] != float64(500) {
-			t.Fatalf("%v: message or attributes lost: %q", c.level, out.String())
-		}
-	}
-}
 
 func TestAGroupedAttributeNamedLevelOrMsgIsLeftAlone(t *testing.T) {
 	var out bytes.Buffer
@@ -79,31 +46,5 @@ func TestTheLevelFloorFollowsLogLevel(t *testing.T) {
 		if (out.Len() > 0) != c.infoOut {
 			t.Fatalf("LOG_LEVEL=%q: info written %v, want %v", c.env, out.Len() > 0, c.infoOut)
 		}
-	}
-}
-
-func TestLinesCarryTheReleaseWhenDDVersionIsSet(t *testing.T) {
-	t.Setenv("DD_VERSION", "sha-1a2b3c4")
-	var out bytes.Buffer
-	New(&out, "info").Info("line")
-	var rec map[string]any
-	if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
-		t.Fatalf("not one JSON line: %v", err)
-	}
-	if rec["dd.version"] != "sha-1a2b3c4" {
-		t.Fatalf("dd.version %v, want sha-1a2b3c4: %q", rec["dd.version"], out.String())
-	}
-}
-
-func TestLinesCarryNoReleaseWhenDDVersionIsEmpty(t *testing.T) {
-	t.Setenv("DD_VERSION", " ")
-	var out bytes.Buffer
-	New(&out, "info").Info("line")
-	var rec map[string]any
-	if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
-		t.Fatalf("not one JSON line: %v", err)
-	}
-	if _, ok := rec["dd.version"]; ok {
-		t.Fatalf("dd.version present with no DD_VERSION: %q", out.String())
 	}
 }

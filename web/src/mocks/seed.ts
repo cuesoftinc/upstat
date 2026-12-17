@@ -65,6 +65,8 @@ export interface MockDb {
   /** Run history per synthetic check id, newest first. */
   syntheticRuns: Record<string, SyntheticRun[]>;
   channels: AlertChannel[];
+  /** Email channels with a verification code outstanding (key = channel id). */
+  channelCodes: Record<string, { attempts: number }>;
   rules: AlertRule[];
   alertFeed: AlertEvent[];
   incidents: Incident[];
@@ -1097,6 +1099,7 @@ export function buildSeed(now: number): MockDb {
     synthetics,
     syntheticRuns,
     channels,
+    channelCodes: {},
     rules,
     alertFeed,
     incidents,
@@ -1194,6 +1197,7 @@ export function buildEmptySeed(
     synthetics: [],
     syntheticRuns: {},
     channels: [],
+    channelCodes: {},
     rules: [],
     alertFeed: [],
     incidents: [],
