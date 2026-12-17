@@ -292,7 +292,8 @@ export default function MonitorsPage() {
                     <AlertFeedRow
                       event={event}
                       onClick={
-                        event.sev === "resolved"
+                        event.sev === "resolved" ||
+                        perms.denied("incident.declare")
                           ? undefined
                           : () => setDeclareFrom(event)
                       }

@@ -233,7 +233,8 @@ export function useDashboardController(id: string, initialEdit = false) {
   // `initialEdit` comes from the view's reactive useSearchParams, so it is
   // correct at mount — no effect needed (window.location would race
   // client-side navigation).
-  const canEdit = usePermissions().can("dashboard.edit");
+  const perms = usePermissions();
+  const canEdit = perms.can("dashboard.edit");
   const [editRequested, setEditMode] = useState(initialEdit);
   // A role that cannot edit never sees edit mode, whether it was asked for by
   // the e shortcut or by ?edit=1 (docs/engineering.md section 2).
@@ -325,5 +326,6 @@ export function useDashboardController(id: string, initialEdit = false) {
     setEditMode,
     savedPulse,
     pulseSaved,
+    perms,
   };
 }

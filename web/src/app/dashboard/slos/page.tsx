@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { SLOCard } from "@/components/ui/SLOCard";
 import { Select } from "@/components/ui/Select";
@@ -165,13 +164,14 @@ export default function SlosPage() {
                   {error}
                 </p>
               )}
-              <Button
+              <GatedButton
                 type="submit"
                 disabled={creating}
                 data-testid="create-slo"
+                denied={perms.denied("slo.create")}
               >
                 {creating ? "Creating…" : "Create SLO"}
-              </Button>
+              </GatedButton>
             </div>
           </form>
         </section>

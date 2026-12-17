@@ -60,7 +60,8 @@ export function OrgSection() {
   const [name, setName] = useState<string | null>(null);
   const [weeklyReport, setWeeklyReport] = useState(true);
   const [saved, setSaved] = useState(false);
-
+  const perms = usePermissions();
+  const orgDenied = perms.denied("org.update");
   const tzOptions = useMemo(() => {
     const zones =
       typeof Intl.supportedValuesOf === "function"
@@ -101,13 +102,14 @@ export function OrgSection() {
               data-testid="org-name-input"
             />
             {effectiveName !== org.name && (
-              <Button
+              <GatedButton
                 size="sm"
                 onClick={() => void update({ name: effectiveName }).then(pulse)}
                 data-testid="org-name-save"
+                denied={orgDenied}
               >
                 Save
-              </Button>
+              </GatedButton>
             )}
           </span>
         }
@@ -123,6 +125,7 @@ export function OrgSection() {
             typeahead
             aria-label="Org timezone"
             className="min-w-48"
+            disabled={Boolean(orgDenied)}
           />
         }
       />

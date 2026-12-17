@@ -19,7 +19,6 @@ import { useMediaQuery } from "@/controllers/use-media-query";
 import { useTimeRange } from "@/controllers/time-range";
 import { WidgetBody } from "./widget-body";
 import { GatedButton } from "@/components/ui/GatedButton";
-import { usePermissions } from "@/controllers/permissions";
 
 const ROW_H = 88;
 const GUTTER = 8;
@@ -41,10 +40,10 @@ interface DragState {
  * template-variable bar ($env/$service).
  */
 export default function DashboardViewPage() {
-  const perms = usePermissions();
   const { id } = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const ctrl = useDashboardController(id, searchParams.get("edit") === "1");
+  const { perms } = ctrl;
   const time = useTimeRange();
   const dashboard = ctrl.data;
 

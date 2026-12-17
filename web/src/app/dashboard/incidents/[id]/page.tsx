@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Toast } from "@/components/ui/Toast";
 import { useIncidentController } from "@/controllers/incidents";
 import { PostmortemSection } from "./postmortem-section";
-
+import { usePermissions } from "@/controllers/permissions";
 /**
  * B9 incident timeline (Figma 131:2901) — MI-10 composer with slash
  * commands (`/status resolved`, `/sev 2`), optimistic prepend + rollback,
@@ -28,6 +28,9 @@ export default function IncidentDetailPage() {
     savingPostmortem,
     postmortemError,
   } = useIncidentController(id);
+
+  const perms = usePermissions();
+  const updateDenied = perms.denied("incident.update");
 
   if (incident.loading || !incident.data) {
     return (
@@ -56,17 +59,24 @@ export default function IncidentDetailPage() {
         </span>
       </header>
 
-      <IncidentComposer
-        posting={posting}
-        onSubmit={(update) =>
-          void postUpdate({
-            body: update.body,
-            phase: update.phase,
-            sev: update.sev,
-            author: inc.roles.commander,
-          }).catch(() => undefined)
-        }
-      />
+      <fieldset
+        disabled={Boolean(updateDenied)}
+        title={typeof updateDenied === "string" ? updateDenied : undefined}
+        className="contents"
+      >
+        <IncidentComposer
+          posting={posting}
+          onSubmit={(update) => {
+            if (updateDenied) return;
+            void postUpdate({
+              body: update.body,
+              phase: update.phase,
+              sev: update.sev,
+              author: inc.roles.commander,
+            }).catch(() => undefined);
+          }}
+        />
+      </fieldset>
 
       {postError && (
         <Toast kind="error" message={`Update failed — ${postError}`} />

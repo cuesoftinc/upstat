@@ -18,34 +18,27 @@ export const ROLE_RANK: Record<Role, number> = {
 
 /** Minimum role per UI action, taken from the inOrg(...) calls in the API. */
 export const ACTION_MIN_ROLE = {
-  "monitor.create": "member",
-  "monitor.edit": "member",
-  "monitor.delete": "member",
   "synthetic.create": "member",
   "synthetic.edit": "member",
   "synthetic.delete": "member",
   "synthetic.run": "member",
-  "channel.create": "member",
+  "monitor.create": "member",
   "channel.verify": "member",
   "channel.delete": "admin",
-  "rule.create": "member",
   "rule.edit": "member",
-  "rule.delete": "admin",
   "incident.declare": "member",
   "incident.update": "member",
   "postmortem.save": "member",
   "dashboard.create": "member",
   "dashboard.edit": "member",
-  "dashboard.delete": "member",
   "slo.create": "admin",
-  "slo.delete": "admin",
   "key.create": "admin",
   "key.rotate": "admin",
   "key.revoke": "admin",
   "statusPage.save": "admin",
   "member.invite": "owner",
   "member.update": "owner",
-  "member.remove": "owner",
+  "org.update": "owner",
 } as const satisfies Record<string, Role>;
 
 export type Action = keyof typeof ACTION_MIN_ROLE;

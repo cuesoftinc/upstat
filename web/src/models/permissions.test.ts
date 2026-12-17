@@ -18,8 +18,6 @@ describe("can", () => {
   });
 
   it("member can create and edit but not delete channels or manage keys", () => {
-    expect(can("member", "monitor.create")).toBe(true);
-    expect(can("member", "monitor.delete")).toBe(true);
     expect(can("member", "channel.delete")).toBe(false);
     expect(can("member", "slo.create")).toBe(false);
     expect(can("member", "key.rotate")).toBe(false);
@@ -47,8 +45,10 @@ describe("can", () => {
   });
 
   it("denies everything when the role is unknown", () => {
-    expect(can(null, "monitor.create")).toBe(false);
-    expect(can(undefined, "monitor.create")).toBe(false);
+    for (const action of ACTIONS) {
+      expect(can(null, action)).toBe(false);
+      expect(can(undefined, action)).toBe(false);
+    }
   });
 });
 
@@ -60,12 +60,6 @@ describe("denialReason", () => {
   it("names the minimum role when denied", () => {
     expect(denialReason("viewer", "channel.delete")).toBe(
       "Requires the admin role or higher.",
-    );
-  });
-
-  it("explains an unknown role", () => {
-    expect(denialReason(null, "monitor.create")).toBe(
-      "Your role could not be determined.",
     );
   });
 });

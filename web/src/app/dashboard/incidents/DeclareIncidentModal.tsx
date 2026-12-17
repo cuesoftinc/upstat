@@ -8,7 +8,8 @@ import { Modal } from "@/components/ui/Modal";
 import { Select } from "@/components/ui/Select";
 import { useIncidentsController } from "@/controllers/incidents";
 import { useSettingsController } from "@/controllers/settings";
-
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 export interface DeclareIncidentModalProps {
   open: boolean;
   onClose: () => void;
@@ -29,6 +30,7 @@ export function DeclareIncidentModal({
   initialSev = "1",
 }: DeclareIncidentModalProps) {
   const router = useRouter();
+  const perms = usePermissions();
   const { declare } = useIncidentsController();
   const { members } = useSettingsController();
   const [title, setTitle] = useState(initialTitle);
@@ -83,14 +85,15 @@ export function DeclareIncidentModal({
           <Button kind="quiet" onClick={onClose}>
             Cancel
           </Button>
-          <Button
+          <GatedButton
             kind="destructive"
             onClick={() => void submit()}
             disabled={declaring}
             data-testid="confirm-declare"
+            denied={perms.denied("incident.declare")}
           >
             {declaring ? "Declaring…" : "Declare"}
-          </Button>
+          </GatedButton>
         </>
       }
     >
