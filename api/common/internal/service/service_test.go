@@ -350,6 +350,15 @@ func TestIngestWatermarkStampHandler(t *testing.T) {
 	if w := post(`{"org_id":"org","signal":"logs"}`, "wrong"); w.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong token status = %d", w.Code)
 	}
+	nilMux := http.NewServeMux()
+	(handler.IngestReads{Token: "secret"}).Register(nilMux)
+	nilReq := httptest.NewRequest("POST", "/internal/v1/ingest-watermark", strings.NewReader(`{"org_id":"org","signal":"logs"}`))
+	nilReq.Header.Set("X-Internal-Token", "secret")
+	nilW := httptest.NewRecorder()
+	nilMux.ServeHTTP(nilW, nilReq)
+	if nilW.Code != http.StatusServiceUnavailable || !strings.Contains(nilW.Body.String(), "internal_unavailable") {
+		t.Fatalf("unwired stamp status %d body %s; want 503 internal_unavailable", nilW.Code, nilW.Body.String())
+	}
 	if w := post(`{"org_id":"org","signal":"traces"}`, "secret"); w.Code != http.StatusOK {
 		t.Fatalf("valid stamp status = %d body %s", w.Code, w.Body.String())
 	}

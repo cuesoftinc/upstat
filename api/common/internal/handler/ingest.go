@@ -104,7 +104,11 @@ func (h IngestReads) stampWatermark(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_shape", "signal must be logs, traces or metrics", nil)
 		return
 	}
-	if body.OrgID == "" || h.Stamp == nil {
+	if h.Stamp == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "internal_unavailable", "watermark stamping is not configured", nil)
+		return
+	}
+	if body.OrgID == "" {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_shape", "org_id is required", nil)
 		return
 	}
