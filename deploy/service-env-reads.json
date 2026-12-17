@@ -215,7 +215,6 @@
     "KAFKA_SSL_CA",
     "KAFKA_USERNAME",
     "LOG_LEVEL",
-    "MODEL_DIR",
     "QUERY_URL",
     "REDIS_DB",
     "REDIS_HOST",

@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI):
     evaluator = Evaluator(config, working, publish)
     evaluation = Evaluation(config, working, query, publish, notifier)
     narrator = Narrator(settings)
-    insights = InsightGenerator(config, working, query, narrator, publish)
+    insights = InsightGenerator(config, working, query, narrator, publish, store=store, storage_prefix=settings.storage_prefix)
 
     async def on_config(msg: dict, request_id: str | None) -> None:
         await config.reload(msg["kind"])

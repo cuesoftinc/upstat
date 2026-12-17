@@ -528,10 +528,13 @@ belongs in the gateway by the standard's definition.
 ### 6.6 Insights (ML)
 
 `api/analytics` generates an insight on each transition into down, up or
-nodata, in the background, and for every active monitor on the hourly
-insight pass that settle starts when it is due (S-14). It reads the monitor's history through `api/query`,
-trains or loads the per-monitor isolation forest from up to 14 days of
-checks, runs the existing feature builder and risk scorer, renders the
+nodata, in the background, and for every active monitor on the periodic
+insight pass settle starts when it is due (S-14), at most daily and only
+for monitors with new checks since their last periodic insight (Postgres
+aggregates and staged rows, S-15). It reads the monitor's history through `api/query`,
+loads the per-monitor isolation forest persisted in the object store under
+`<storage_prefix>/models/` (training from up to 14 days of checks only on a
+store miss), runs the existing feature builder and risk scorer, renders the
 narrative with Vertex AI (Groq or Gemini BYO key for self-host; a plain
 sentence when none is set or the call fails) and emits
 `upstat.insights.generated`; `common` persists it, and
@@ -703,7 +706,7 @@ Cloud Scheduler jobs, each a Google OIDC token checked against
 `SCHEDULER_AUDIENCE` and `SCHEDULER_INVOKER_EMAIL`:
 `upstat-run-checks` (common, every minute) and `upstat-prune` (common,
 daily). Each run-checks pass settles analytics (`POST /internal/settle`:
-evaluate, the hourly insight pass when due, wait for its lanes), so
+evaluate, the daily-capped insight pass when due, wait for its lanes), so
 analytics needs no jobs of its own (S-14). Publishers wake the consumers they publish for with
 `GET /health` (`WAKE_<TARGET>_URL`). Provisioning goes through the
 infrastructure-as-code stack; `release.yml` only points services at new

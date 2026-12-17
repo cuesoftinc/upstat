@@ -1,148 +1,101 @@
-"""
-On-demand anomaly model training and loading.
+"""Persisted per-monitor anomaly models (system-design.md §6.6, S-15).
 
-If a trained model doesn't exist for a monitor, automatically train it from 
-historical data or fall back to heuristic detection.
+Artifacts live in the object store under ``<storage_prefix>/models/``
+(GCS ``upstat/stg`` in cloud, S3 locally) as one blob per monitor, so a cold
+start loads the trained model instead of retraining from up to 14 days of
+ClickHouse history. Training happens only on a store miss, from the history
+the caller already read. Every store failure degrades to "no model": the
+detector then answers neutrally, exactly as it did when /tmp held nothing.
+
+Trust assumption (S-15): the models prefix is writable only by analytics'
+identity; the blobs are pickled Python objects and must never be written by
+a less-trusted principal.
 """
 
+import asyncio
 import logging
-import os
+import pickle
 import re
-from pathlib import Path
 
 from ml.anomaly_model import AnomalyDetectionModel
 from ml.feature_transformer import FeatureTransformer
+from storage import ObjectMissing
 
 logger = logging.getLogger(__name__)
 
-# Model artifacts live under this fixed directory. Monitor IDs are used to build
-# file names inside it, so they must be validated to prevent path traversal.
-MODEL_DIR = Path(os.environ.get("MODEL_DIR", "/tmp/upstat-models"))
 _MONITOR_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+MIN_TRAINING_CHECKS = 20
 
 
-def resolve_model_paths(monitor_id: str) -> tuple[Path, Path]:
-    """
-    Validate ``monitor_id`` and return safe (model_path, transformer_path)
-    located inside :data:`MODEL_DIR`.
+def model_key(prefix: str, monitor_id: str) -> str:
+    """Validate ``monitor_id`` and return its store key.
 
-    ``monitor_id`` originates from a user-controlled request value, so it is
-    restricted to ``[A-Za-z0-9_-]`` and the resolved paths are verified to stay
-    within ``MODEL_DIR`` to defend against path traversal.
-
-    Raises:
-        ValueError: if ``monitor_id`` is not a safe identifier or the resulting
-            path would escape ``MODEL_DIR``.
+    Monitor IDs originate from user-controlled request values, so they are
+    restricted to ``[A-Za-z0-9_-]``; the key is built only from the
+    validated id, so it cannot escape the models prefix.
     """
     if not isinstance(monitor_id, str) or not _MONITOR_ID_RE.fullmatch(monitor_id):
         raise ValueError(f"Invalid monitor_id: {monitor_id!r}")
-
-    model_path = MODEL_DIR / f"{monitor_id}_anomaly_model.pkl"
-    transformer_path = MODEL_DIR / f"{monitor_id}_transformer.pkl"
-
-    base = os.path.realpath(MODEL_DIR)
-    for path in (model_path, transformer_path):
-        if not os.path.realpath(path).startswith(base + os.sep):
-            raise ValueError(f"Invalid monitor_id path: {monitor_id!r}")
-
-    return model_path, transformer_path
+    return f"{prefix.rstrip('/')}/models/{monitor_id}.pkl"
 
 
-def ensure_model_exists(monitor_id: str, checks: list[dict]) -> bool:
-    """
-    Check if a trained model exists for the monitor.
-    If not, attempt to train one from ``checks``, the monitor's history read
-    through api/query (legacy check-dict shape, see insights.history).
-    
-    Returns:
-        True if model exists or was successfully trained
-        False if no training data available
-    """
+async def load_model(store, prefix: str, monitor_id: str) -> tuple[object, object] | None:
+    """(model, transformer) from the store, or None on any miss or failure."""
     try:
-        model_path, transformer_path = resolve_model_paths(monitor_id)
+        key = model_key(prefix, monitor_id)
     except ValueError as e:
-        logger.error(f"Refusing to build model path for monitor: {e}")
-        return False
-    model_dir = model_path.parent
-    
-    # Model already exists
-    if model_path.exists() and transformer_path.exists():
-        logger.debug(f"Model exists for monitor {monitor_id}")
-        return True
-    
-    logger.info(f"Model missing for {monitor_id}, attempting to train from historical data...")
-    
-    # Try to train on historical data
+        logger.error(f"Refusing to build model key for monitor: {e}")
+        return None
     try:
-        if len(checks) < 20:
-            logger.warning(
-                f"Insufficient historical data for {monitor_id}: "
-                f"got {len(checks)} checks, need at least 20"
-            )
-            return False
-        
-        logger.info(f"Found {len(checks)} checks for {monitor_id}, training model...")
-        
-        # Fit transformer and train model
+        data = await store.get(key)
+    except ObjectMissing:
+        return None
+    except Exception as e:
+        logger.warning(f"Model store read failed for {monitor_id}: {type(e).__name__}")
+        return None
+    try:
+        return await asyncio.to_thread(pickle.loads, data)
+    except Exception as e:
+        logger.error(f"Failed to load model for {monitor_id}: {e}")
+        return None
+
+
+async def train_and_persist(store, prefix: str, monitor_id: str, checks: list[dict]) -> tuple[object, object] | None:
+    """Train from ``checks`` (legacy check-dict shape), persist one blob, and
+    return the in-memory artifacts (no reload needed by the caller).
+
+    Returns None without persisting when there is too little data to train.
+    Training is CPU work, so it runs off the event loop; persistence failures
+    are logged and the trained artifacts are still returned for this pass.
+    """
+    try:
+        key = model_key(prefix, monitor_id)
+    except ValueError as e:
+        logger.error(f"Refusing to build model key for monitor: {e}")
+        return None
+    if len(checks) < MIN_TRAINING_CHECKS:
+        logger.warning(
+            f"Insufficient historical data for {monitor_id}: "
+            f"got {len(checks)} checks, need at least {MIN_TRAINING_CHECKS}"
+        )
+        return None
+
+    def train() -> tuple[AnomalyDetectionModel, FeatureTransformer]:
         transformer = FeatureTransformer()
         transformer.fit(checks)
-        feature_matrix = transformer.transform(checks)
-        
         model = AnomalyDetectionModel(contamination=0.1)
-        model.train(feature_matrix)
-        
-        # Save to disk
-        model_dir.mkdir(parents=True, exist_ok=True)
-        model.save(str(model_path))
-        
-        import pickle
-        with open(transformer_path, "wb") as f:
-            pickle.dump(transformer, f)
-        
-        logger.info(f"Successfully trained and saved model for {monitor_id}")
-        return True
-    
+        model.train(transformer.transform(checks))
+        return model, transformer
+
+    try:
+        artifacts = await asyncio.to_thread(train)
     except Exception as e:
         logger.error(f"Failed to train model for {monitor_id}: {e}")
-        return False
-
-
-def model_status(monitor_id: str) -> dict:
-    """
-    Return status of model for a monitor.
-    
-    Returns:
-        {
-            "monitor_id": str,
-            "model_exists": bool,
-            "can_infer": bool,
-            "message": str
-        }
-    """
+        return None
     try:
-        model_path, transformer_path = resolve_model_paths(monitor_id)
-    except ValueError as e:
-        logger.error(f"Refusing to build model path for monitor: {e}")
-        return {
-            "monitor_id": monitor_id,
-            "model_exists": False,
-            "can_infer": False,
-            "message": "Invalid monitor_id",
-        }
-    
-    model_exists = model_path.exists() and transformer_path.exists()
-    
-    if model_exists:
-        return {
-            "monitor_id": monitor_id,
-            "model_exists": True,
-            "can_infer": True,
-            "message": "Model ready for inference",
-        }
+        await store.put(key, pickle.dumps(artifacts), "application/octet-stream")
+    except Exception as e:
+        logger.warning(f"Model persist failed for {monitor_id}: {type(e).__name__}")
     else:
-        return {
-            "monitor_id": monitor_id,
-            "model_exists": False,
-            "can_infer": False,
-            "message": "No model yet: one is trained once the monitor has 20 checks",
-        }
+        logger.info(f"Trained and persisted model for {monitor_id}")
+    return artifacts

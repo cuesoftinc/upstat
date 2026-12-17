@@ -4,7 +4,7 @@ SCHEDULER_INVOKER_EMAIL. Unset configuration fails closed.
 
   evaluate  every minute: tick deadlines, nodata timers, flapping exits,
             renotify, metric/log/trace/SLO rules and SLOs
-  insights  hourly: the proactive insight pass
+  insights  daily-capped: the proactive insight pass (S-15)
 """
 
 import asyncio

@@ -2,7 +2,7 @@
 # the Kafka JSON Schemas from api/common/contract:
 #   docker build -f api/analytics/Dockerfile .
 FROM mirror.gcr.io/library/python:3.12-slim
-ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 CONTRACT_DIR=/app/contract MODEL_DIR=/tmp/upstat-models
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 CONTRACT_DIR=/app/contract
 WORKDIR /app
 
 COPY api/analytics/requirements.txt ./

@@ -1,5 +1,4 @@
 import logging
-import os
 import pickle
 
 import numpy as np
@@ -73,23 +72,8 @@ class AnomalyDetectionModel:
             raise ValueError("Model not trained. Call train() first.")
         return self.model.score_samples(feature_matrix)
     
-    def save(self, filepath: str) -> None:
-        """Persist the trained model to disk."""
-        # Guard against path traversal: ``filepath`` is derived from a
-        # user-provided monitor id upstream, so the resolved path must stay
-        # inside the fixed model directory.
-        base_dir = os.path.realpath("ml/models")
-        real_path = os.path.realpath(filepath)
-        if not real_path.startswith(base_dir + os.sep):
-            raise ValueError(f"Refusing to save model outside {base_dir}: {filepath!r}")
-        os.makedirs(os.path.dirname(real_path), exist_ok=True)
-        with open(real_path, "wb") as f:
-            pickle.dump(self.model, f)
-        logger.info(f"Model saved to {filepath}")
-    
-    def load(self, filepath: str) -> None:
-        """Load a trained model from disk."""
-        with open(filepath, "rb") as f:
-            self.model = pickle.load(f)
-        self.is_trained = True
-        logger.info(f"Model loaded from {filepath}")
+    def dumps(self) -> bytes:
+        """Serialize the trained forest for the object store (S-15)."""
+        if not self.is_trained:
+            raise ValueError("Model not trained. Call train() first.")
+        return pickle.dumps(self.model)

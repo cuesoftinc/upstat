@@ -1,56 +1,25 @@
 import logging
-import pickle
 from dataclasses import asdict, is_dataclass
-
-from ml.model_manager import ensure_model_exists, resolve_model_paths
 
 logger = logging.getLogger(__name__)
 
 
 class MLAnomalyDetector:
+    """Predict over artifacts loaded from the object store (S-15).
+
+    The detector holds whatever ``ml.model_manager`` returned: the trained
+    ``AnomalyDetectionModel`` wrapper plus its transformer, or None when no
+    model could be loaded or trained — prediction then stays neutral, as
+    before.
     """
-    Load pre-trained anomaly detection model and use it for predictions at inference time.
-    Called during insight generation to detect if recent checks are anomalous.
-    
-    Usage:
-        detector = MLAnomalyDetector("monitor-id")
-        result = detector.predict_anomaly(list_of_checks)
-        # result = {"is_anomaly": bool, "anomaly_score": float (0-1)}
-    """
-    
-    def __init__(self, monitor_id: str, history: list[dict] | None = None):
+
+    def __init__(self, monitor_id: str, artifacts: tuple[object, object] | None = None):
         self.monitor_id = monitor_id
-        self.history = history or []
-        self.model = None
-        self.transformer = None
-        self._load_model()
-    
-    def _load_model(self):
-        """Load model and transformer from disk, if they exist. Attempt to train if missing."""
-        try:
-            model_path, transformer_path = resolve_model_paths(self.monitor_id)
-        except ValueError as e:
-            logger.error(f"Refusing to load model: {e}")
-            return False
-        
-        # Try to ensure model exists (train if necessary)
-        if not ensure_model_exists(self.monitor_id, self.history):
+        self.model, self.transformer = artifacts if artifacts else (None, None)
+        if self.model is None:
             logger.warning(
-                f"No trained model found for monitor {self.monitor_id} and insufficient data to train. "
-                "Fallback to heuristic detection."
+                f"No trained model for monitor {monitor_id}; fallback to neutral prediction."
             )
-            return False
-        
-        try:
-            with open(model_path, "rb") as f:
-                self.model = pickle.load(f)
-            with open(transformer_path, "rb") as f:
-                self.transformer = pickle.load(f)
-            logger.info(f"Loaded anomaly model for {self.monitor_id}")
-            return True
-        except Exception as e:
-            logger.error(f"Failed to load model: {e}")
-            return False
     
     def predict_anomaly(self, checks: list) -> dict:
         """
