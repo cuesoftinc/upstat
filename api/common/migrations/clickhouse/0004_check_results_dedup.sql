@@ -1,11 +1,12 @@
 -- Idempotent check_results (#402 audit B-2, sub-issue of #333): a flush
 -- crash between the collector ack and the staging delete re-sends a batch,
--- and plain MergeTree kept those duplicates forever (the daily MV summed
--- them). check_results becomes a ReplacingMergeTree keyed by
--- (org_id, monitor_id, tick_id, region): a re-sent row collapses with the
--- original, latest-checked_at wins. Reads use FINAL until merges catch up.
--- The daily rollup MV is repointed at the deduped table and its history is
--- recomputed from it, so pre-existing duplicates stop counting.
+-- and plain MergeTree kept those duplicates forever. check_results becomes a
+-- ReplacingMergeTree keyed by (org_id, monitor_id, tick_id, region): a re-sent
+-- row collapses with the original, latest-checked_at wins. Reads use FINAL
+-- until merges catch up. The daily rollup must dedupe too: an insert-triggered
+-- sum into AggregatingMergeTree cannot retract a re-send, so it becomes a
+-- ReplacingMergeTree of one row per check and reads aggregate with FINAL.
+-- Both histories are recomputed from the deduped rows.
 --
 -- Migration order matters: the MVs feeding the old tables are dropped
 -- first (their triggers would copy into the renamed legacy tables), the
@@ -52,21 +53,24 @@ CREATE TABLE check_uptime_daily
     org_id LowCardinality(String),
     monitor_id String,
     day Date,
-    checks SimpleAggregateFunction(sum, UInt64),
-    passing SimpleAggregateFunction(sum, UInt64),
-    latency AggregateFunction(quantiles(0.5, 0.95), Float32)
+    tick_id String,
+    region LowCardinality(String),
+    checked_at DateTime64(3),
+    ok UInt8,
+    total_ms Float32
 )
-ENGINE = AggregatingMergeTree
-ORDER BY (org_id, monitor_id, day)
+ENGINE = ReplacingMergeTree(checked_at)
+PARTITION BY toYYYYMM(day)
+ORDER BY (org_id, monitor_id, day, tick_id, region)
 TTL day + INTERVAL 13 MONTH;
 
 -- Backfill, latest checked_at per (tick_id, region) key wins.
 INSERT INTO check_results SELECT * FROM check_results_legacy ORDER BY checked_at;
 
--- Recompute the daily rollups from deduped rows only.
-INSERT INTO check_uptime_daily SELECT org_id, monitor_id, toDate(scheduled_at) AS day, count() AS checks, sum(ok) AS passing,
-    quantilesState(0.5, 0.95)(total_ms) AS latency
-FROM check_results FINAL GROUP BY org_id, monitor_id, day;
+-- Recompute both histories from deduped rows only. The rollup keeps raw
+-- check rows so a later re-send replaces rather than adds at read time.
+INSERT INTO check_uptime_daily SELECT org_id, monitor_id, toDate(scheduled_at) AS day,
+    tick_id, region, checked_at, ok, total_ms FROM check_results FINAL;
 
 CREATE MATERIALIZED VIEW check_results_mv TO check_results AS
 SELECT org_id,
@@ -88,9 +92,8 @@ FROM otel_logs
 WHERE ServiceName = 'upstat.checks' AND LogAttributes['upstat.kind'] = 'check_result';
 
 CREATE MATERIALIZED VIEW check_uptime_daily_mv TO check_uptime_daily AS
-SELECT org_id, monitor_id, toDate(scheduled_at) AS day, count() AS checks, sum(ok) AS passing,
-    quantilesState(0.5, 0.95)(total_ms) AS latency
-FROM check_results GROUP BY org_id, monitor_id, day;
+SELECT org_id, monitor_id, toDate(scheduled_at) AS day, tick_id, region, checked_at, ok, total_ms
+FROM check_results;
 
 DROP TABLE check_results_legacy;
 DROP TABLE check_uptime_daily_legacy;

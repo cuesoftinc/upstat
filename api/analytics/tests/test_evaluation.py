@@ -319,6 +319,27 @@ async def test_quiet_latency_slo_makes_no_clickhouse_calls(config, state, publis
     assert len(q.calls) == baseline, f"quiet latency SLO queried ClickHouse: {q.calls[baseline:]}"
 
 
+async def test_quiet_metric_ratio_slo_makes_no_clickhouse_calls(config, state, published, clock):
+    """#404 final audit: a metric-ratio SLO has no single watermark, so it
+    skips only when every signal is known and unchanged since the last pass."""
+    config.slos = {SLO: {"id": SLO, "org_id": ORG, "name": "Requests", "sli_source": "metric_ratio", "target": 99.0, "window": "30d",
+                          "monitor_id": "", "query": "http_requests status:2xx / http_requests", "state": "healthy"}}
+    q = QuietOrgQuery({"*": 100})
+    ev = Evaluation(config, state, q, published, FakeNotifier(), clock)
+    await ev.run()
+    baseline = len(q.calls)
+    assert baseline == 4  # 30d + 1h windows, good and total each
+
+    clock.t += 300  # SLO due again, no telemetry in any signal
+    await ev.run()
+    assert len(q.calls) == baseline, f"quiet metric-ratio SLO queried ClickHouse: {q.calls[baseline:]}"
+
+    q.watermark = "2026-01-01T00:01:00Z"  # one signal advances
+    clock.t += 300
+    await ev.run()
+    assert len(q.calls) == baseline + 4
+
+
 async def test_envelope_round_trip_and_examples(contract):
     store = MemoryStore()
     data = example("monitor.transition")["data"]

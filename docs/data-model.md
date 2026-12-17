@@ -131,7 +131,7 @@ ClickHouse holds the high-volume tables; the collector loads them and
 | Table | Key columns | Retention |
 | --- | --- | --- |
 | `check_results` | `org_id`, `monitor_id`, `tick_id`, `region`, `checked_at`, `ok`, `status_code`, phase timings | 90 days |
-| `check_uptime_daily` | `org_id`, `monitor_id`, `day`, uptime aggregate | 13 months |
+| `check_uptime_daily` | One row per `(org_id, monitor_id, day, tick_id, region)`, `ReplacingMergeTree(checked_at)`; reads aggregate with `FINAL` so re-sends collapse | 13 months |
 | `events` | `org_id`, `name`, `ts`, `dims`, `visitor_hash` | 90 days |
 | `events_hourly` / `events_daily` | `org_id`, `bucket`, `name`, `events`, exact `uniques` (`uniqExact`) | 90 days / 13 months |
 | `otel_logs`, `otel_metrics_*` | standard OTel columns plus `org_id` row policies | 15 days |

@@ -98,19 +98,35 @@ func TestCheckDedupRebuildCollapsesResends(t *testing.T) {
 	}
 	apply("clickhouse/0004_check_results_dedup.sql")
 
-	for _, tc := range []struct{ query, want string }{
-		{`SELECT count(), sum(ok) FROM check_results FINAL`, "1\t1"},
-		{`SELECT sum(checks), sum(passing) FROM check_uptime_daily`, "1\t1"},
-		{`SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '%_legacy'`, "0"},
-	} {
-		got, err := ch.query(ctx, tc.query)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.query, err)
-		}
-		if strings.TrimSpace(got) != tc.want {
-			t.Fatalf("%s = %q, want %q", tc.query, strings.TrimSpace(got), tc.want)
+	assertCounts := func(want string) {
+		t.Helper()
+		for _, tc := range []struct{ query, want string }{
+			{`SELECT count(), sum(ok) FROM check_results FINAL`, want},
+			{`SELECT count(), sum(ok) FROM check_uptime_daily FINAL`, want},
+			{`SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '%_legacy'`, "0"},
+		} {
+			got, err := ch.query(ctx, tc.query)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.query, err)
+			}
+			if strings.TrimSpace(got) != tc.want {
+				t.Fatalf("%s = %q, want %q", tc.query, strings.TrimSpace(got), tc.want)
+			}
 		}
 	}
+	assertCounts("1\t1")
+
+	// A re-send after the rebuild must not inflate either history: the daily
+	// rollup is a ReplacingMergeTree too, not an insert-triggered sum.
+	resend := `INSERT INTO check_results
+		(org_id, monitor_id, tick_id, region, scheduled_at, checked_at, ok, cause, status_code,
+		 dns_ms, connect_ms, tls_ms, ttfb_ms, total_ms, cert_not_after)
+		VALUES ('org', 'mon', 'tick', 'region', '2026-12-16 10:00:00', '2026-12-16 10:00:20', 1, '', 200,
+		        1, 1, 1, 1, 1, NULL)`
+	if err := ch.exec(ctx, resend); err != nil {
+		t.Fatalf("re-send after migration: %v", err)
+	}
+	assertCounts("1\t1")
 }
 
 // tenantTables lists the tables the ClickHouse migrations give an org_id

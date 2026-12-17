@@ -137,12 +137,15 @@ class Evaluation:
         if "|" not in q:
             q += " | count()"
         signal = {"log": "logs", "trace": "traces", "metric": "metrics"}.get(rule["signal"], "")
-        advanced, seen_now = (await self._peek(rule["org_id"], signal)) if signal else (True, None)
-        if not advanced:
-            return None  # quiet org: no new data since last pass (#404)
-        result = await self._query.query(rule["org_id"], q, window, now, step=f"{int(window.total_seconds())}s", signal=signal)
+        pending_commits = []
         if signal:
-            await self._commit_seen(rule["org_id"], signal, seen_now)
+            advanced, seen_now = await self._peek(rule["org_id"], signal)
+            if not advanced:
+                return None  # quiet org: no new data since last pass (#404)
+            if seen_now is not None:
+                pending_commits.append((rule["org_id"], signal, seen_now))
+        result = await self._query.query(rule["org_id"], q, window, now, step=f"{int(window.total_seconds())}s", signal=signal)
+        await self._commit_all(pending_commits)
         return last_value(result)
 
     async def _peek(self, org_id: str, signal: str) -> tuple[bool, str | None]:
@@ -180,6 +183,10 @@ class Evaluation:
         if seen_now is not None:
             await self._state.put(f"seen:{org_id}:{signal}", {"at": seen_now})
 
+    async def _commit_all(self, pending: list[tuple[str, str, str | None]]) -> None:
+        for org_id, signal, seen_now in pending:
+            await self._commit_seen(org_id, signal, seen_now)
+
     async def _rule(self, rule: dict, now: datetime) -> None:
         pending = await self._state.get(f"rulepend:{rule['id']}")
         if pending:
@@ -215,7 +222,7 @@ class Evaluation:
 
     async def _counts(self, slo: dict, window: timedelta, now: datetime) -> tuple[float, float]:
         org, source = slo["org_id"], slo["sli_source"]
-        pending_commit = None
+        pending_commits: list[tuple[str, str, str | None]] = []
         if source == "check":
             if not slo.get("monitor_id"):
                 return 0, 0
@@ -237,21 +244,29 @@ class Evaluation:
             advanced, seen_now = await self._peek(org, "traces")
             if not advanced:
                 return 0, 0
-            pending_commit = (org, "traces", seen_now)
+            if seen_now is not None:
+                pending_commits.append((org, "traces", seen_now))
             filters = (slo.get("query") or "").split("|", 1)[0].strip()
             good_q, all_q, signal = f"{filters} trace.duration_ms:<={LATENCY_GOOD_MS} | count()", f"{filters} | count()", "traces"
         else:
             good, _, all_ = (slo.get("query") or "").partition(" / ")
             if not all_:
                 return 0, 0
-            # metric_ratio spans arbitrary signals: no single watermark
-            # applies, so it always queries (documented gap, #404 record).
+            # metric_ratio spans arbitrary signals. It is quiet only when
+            # every watermark is known and none advanced since the last
+            # successful pass; a missing watermark keeps the fail-open query.
+            peeks = []
+            for s in ("logs", "traces", "metrics"):
+                advanced, seen = await self._peek(org, s)
+                peeks.append((s, advanced, seen))
+            if all(not advanced and seen is not None for _, advanced, seen in peeks):
+                return 0, 0
+            pending_commits = [(org, s, seen) for s, _, seen in peeks if seen is not None]
             good_q, all_q, signal = f"{good.strip()} | count()", f"{all_.strip()} | count()", ""
         step = f"{int(window.total_seconds())}s"
         good = total(await self._query.query(org, good_q, window, now, step=step, signal=signal)) or 0.0
         all_count = total(await self._query.query(org, all_q, window, now, step=step, signal=signal)) or 0.0
-        if pending_commit is not None:
-            await self._commit_seen(*pending_commit)
+        await self._commit_all(pending_commits)
         return good, all_count
 
     async def _slo(self, slo: dict, now: datetime) -> None:

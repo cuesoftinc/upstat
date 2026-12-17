@@ -61,7 +61,7 @@ func pct(passing, checks float64) *float64 {
 func (s *Service) days(ctx context.Context, orgID string, ids []string, n int) (map[string][]UptimeDay, map[string]*float64, error) {
 	now := s.Now().UTC()
 	first := now.AddDate(0, 0, -(n - 1)).Truncate(24 * time.Hour)
-	rows, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, day, sum(checks) AS checks, sum(passing) AS passing FROM check_uptime_daily
+	rows, err := s.CH.Rows(ctx, orgID, `SELECT monitor_id, day, count() AS checks, sum(ok) AS passing FROM check_uptime_daily FINAL
 		WHERE org_id = {o:String} AND monitor_id IN {ids:Array(String)} AND day >= toDate({f:DateTime64(3)}) GROUP BY monitor_id, day`,
 		map[string]string{"o": orgID, "f": ts(first), "ids": chdb.ArrayParam(ids)})
 	if err != nil {
@@ -81,15 +81,13 @@ func (s *Service) days(ctx context.Context, orgID string, ids []string, n int) (
 		total[id] = tally{tot.checks + t.checks, tot.passing + t.passing}
 	}
 	// Overlay staged rows (#402): flushed rows are deleted from staging, so
-	// tallies add without double-counting in the steady state. Two residual
-	// windows remain, both bounded: (a) the collector-ack/delete gap, where
-	// a row briefly exists in both stores (tick-deduped in History; day
-	// buckets may over-count for milliseconds); (b) a crash after ack but
-	// before delete re-sends the batch — ClickHouse collapses re-sends via
-	// ReplacingMergeTree on (tick_id, region) (migration 0004), so the
-	// steady-state rollups self-heal, but rows already summed into
-	// check_uptime_daily by the MV before the collapse are not retracted.
-	// A staged-read error degrades to ClickHouse-only answers (logged).
+	// tallies add without double-counting in the steady state. In the brief
+	// collector-ack/delete gap a row exists in both stores: History dedupes by
+	// tick, while day buckets may over-count for milliseconds. A crash after
+	// ack re-sends the batch; both check_results and check_uptime_daily are
+	// ReplacingMergeTrees keyed by (tick_id, region), and FINAL collapses the
+	// re-send, so the rollup self-heals. A staged-read error degrades to
+	// ClickHouse-only answers (logged).
 	if s.Staged != nil {
 		staged, err := s.Staged.Days(ctx, orgID, ids, first)
 		if err != nil {
