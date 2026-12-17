@@ -73,7 +73,7 @@ describe("AlertChannelCard", () => {
     expect(onDelete).not.toHaveBeenCalled();
     // a disabled button swallows pointer events, so hover its wrapper
     await userEvent.hover(del.parentElement as HTMLElement);
-    expect(screen.getByRole("tooltip")).toHaveTextContent(REASON);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(REASON);
   });
 });
 
@@ -95,7 +95,7 @@ describe("APIKeyRow", () => {
     const revoke = screen.getByRole("button", { name: "Revoke ingest" });
     expect(revoke).toBeDisabled();
     await userEvent.hover(revoke.parentElement as HTMLElement);
-    expect(screen.getByRole("tooltip")).toHaveTextContent(REASON);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(REASON);
     await userEvent.click(revoke);
     expect(onRevoke).not.toHaveBeenCalled();
   });
