@@ -97,7 +97,9 @@ Webhook (versioned envelope):
 
 Synthetic checks (OBS-011/#388) ride the same dispatch — cooldown, mute
 windows, flapping guard, renotify ladder and delivery records — via
-`upstat.synthetics.transition`. A synthetic rule (`signal=synthetic`) must
+`upstat.synthetics.transition`. Only scheduled runs feed the alert state
+machine; manual builder runs (“Run once”) are diagnostics and never advance
+the failure count or cause a transition. A synthetic rule (`signal=synthetic`) must
 select its check with `check:<id-or-name>`; legacy `uptime` rules naming the
 check also match — a synthetic and an uptime rule selecting the same check
 each notify under their own cooldown (two rules, two notifications). Names
