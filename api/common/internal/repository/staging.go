@@ -74,15 +74,16 @@ func StageResults(ctx context.Context, tx pgx.Tx, rows []StagedResult) error {
 
 // ClaimStaged leases up to limit due staged rows for one flush. SKIP LOCKED
 // plus the lease mean concurrent flushers take disjoint batches; a crashed
-// flusher's lease lapses and its rows are claimed again.
-func ClaimStaged(ctx context.Context, tx pgx.Tx, limit int, lease time.Duration) ([]StagedResult, error) {
+// flusher's lease lapses and its rows are claimed again. The owner token
+// fences a stale flusher from finalizing rows another flusher now owns.
+func ClaimStaged(ctx context.Context, tx pgx.Tx, limit int, lease time.Duration, owner string) ([]StagedResult, error) {
 	rows, err := tx.Query(ctx, `WITH due AS (
 			SELECT id FROM check_staging
 			WHERE leased_until IS NULL OR leased_until <= now()
 			ORDER BY staged_at LIMIT $1 FOR UPDATE SKIP LOCKED)
-		UPDATE check_staging s SET leased_until = now() + make_interval(secs => $2)
+		UPDATE check_staging s SET leased_until = now() + make_interval(secs => $2), lease_owner = $3
 		FROM due WHERE s.id = due.id
-		RETURNING `+stagedColumnsWithAlias("s"), limit, lease.Seconds())
+		RETURNING `+stagedColumnsWithAlias("s"), limit, lease.Seconds(), owner)
 	if err != nil {
 		return nil, err
 	}
@@ -100,22 +101,31 @@ func stagedColumnsWithAlias(alias string) string {
 		p + "cert_not_after"
 }
 
-// DeleteStaged removes flushed rows by id. It runs only after ClickHouse
-// has acknowledged the batch, so a row is never deleted before it is loaded.
-func DeleteStaged(ctx context.Context, tx pgx.Tx, ids []int64) error {
+// DeleteStaged removes flushed rows the caller still owns and returns them.
+// It runs only after ClickHouse has acknowledged the batch, so a row is never
+// deleted before it is loaded; if another flusher took over a lapsed lease,
+// no row is returned and the caller aggregates nothing.
+func DeleteStaged(ctx context.Context, tx pgx.Tx, ids []int64, owner string) ([]StagedResult, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM check_staging WHERE id = ANY($1)`, ids)
-	return err
+	rows, err := tx.Query(ctx, `DELETE FROM check_staging
+		WHERE id = ANY($1) AND lease_owner = $2
+		RETURNING `+stagedColumnsWithAlias(""), ids, owner)
+	if err != nil {
+		return nil, err
+	}
+	return collect(rows, scanStaged)
 }
 
 // ReleaseStaged ends a failed flush's leases so the next flush retries at once.
-func ReleaseStaged(ctx context.Context, tx pgx.Tx, ids []int64) error {
+// Rows another flusher has claimed since are left alone.
+func ReleaseStaged(ctx context.Context, tx pgx.Tx, ids []int64, owner string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE check_staging SET leased_until = NULL WHERE id = ANY($1)`, ids)
+	_, err := tx.Exec(ctx, `UPDATE check_staging SET leased_until = NULL, lease_owner = NULL
+		WHERE id = ANY($1) AND lease_owner = $2`, ids, owner)
 	return err
 }
 
@@ -130,13 +140,14 @@ func StagedCounts(ctx context.Context, tx pgx.Tx, orgID, monitorID string, from,
 	return checks, passing, err
 }
 
-// RecordFlushAggregates folds one flushed batch into the minute aggregates
-// and stamps the checks watermark, inside the same transaction that deletes
-// the staged rows (#404). Idempotent per batch shape: the caller deletes
-// exactly the rows it aggregates, and a re-sent batch (crash between ack
-// and delete) re-aggregates — ClickHouse dedups by (tick_id, region) but
-// Postgres aggregates have no tick identity, so a re-send double-counts
-// here too. Bounded to the ack/delete race window; see record D2.
+// RecordFlushAggregates folds the rows a flush actually deleted into minute
+// aggregates and stamps each owning org's checks watermark, inside the same
+// transaction as the delete (#404). Rows returned by DeleteStaged are owned
+// by the caller, so a flusher whose lease was taken over cannot aggregate a
+// second copy. A crash after the ack but before the delete can still re-send
+// the batch and count it twice here: ClickHouse dedups by (tick_id, region),
+// but Postgres aggregates have no tick identity. Bounded to the ack/delete
+// race window; see record D2.
 func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) error {
 	if len(rows) == 0 {
 		return nil
@@ -147,10 +158,10 @@ func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) 
 	}
 	type aggRow struct{ checks, passing int64 }
 	aggs := map[aggKey]aggRow{}
-	var maxChecked time.Time
+	maxChecked := map[string]time.Time{}
 	for _, r := range rows {
-		if r.CheckedAt.After(maxChecked) {
-			maxChecked = r.CheckedAt
+		if r.CheckedAt.After(maxChecked[r.OrgID]) {
+			maxChecked[r.OrgID] = r.CheckedAt
 		}
 		k := aggKey{r.OrgID, r.MonitorID, r.ScheduledAt.UTC().Truncate(time.Minute)}
 		a := aggs[k]
@@ -170,14 +181,10 @@ func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) 
 			return err
 		}
 	}
-	orgs := map[string]bool{}
-	for _, r := range rows {
-		orgs[r.OrgID] = true
-	}
-	for org := range orgs {
+	for org, checked := range maxChecked {
 		if _, err := tx.Exec(ctx, `INSERT INTO ingest_watermark (org_id, signal, seen_at) VALUES ($1,'checks',$2)
 			ON CONFLICT (org_id, signal) DO UPDATE SET seen_at = GREATEST(ingest_watermark.seen_at, EXCLUDED.seen_at)`,
-			org, maxChecked); err != nil {
+			org, checked); err != nil {
 			return err
 		}
 	}

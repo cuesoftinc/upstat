@@ -9,6 +9,7 @@ import bus
 from bus import envelope
 from contract import ContractError
 from evaluation import Evaluation, classify, iso, parse_window, slo_status
+from queryclient import QueryClient, QueryError
 from storage import MemoryStore
 from tests.conftest import ORG, example
 
@@ -304,6 +305,38 @@ async def test_check_sli_postgres_failure_falls_back_to_clickhouse(config, state
     await Evaluation(config, state, q, published, FakeNotifier(), clock).run()
     [s] = published.of(bus.SLO_EVALUATED)
     assert s["current"] == 99.0 and len(q.calls) == 4  # 30d + 1h windows, both fell back
+
+
+async def test_check_sli_malformed_postgres_read_falls_back(config, state, published, clock):
+    """#404 final audit: an empty/malformed common response must not read as
+    zero checks (which would report a 100% healthy SLO)."""
+    config.slos = {SLO: {"id": SLO, "org_id": ORG, "name": "Homepage", "sli_source": "check", "target": 99.0, "window": "30d",
+                          "monitor_id": "5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e", "query": "", "state": "healthy"}}
+    q = QuietOrgQuery({"check:5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e status:up | count()": 99,
+                        "check:5c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e | count()": 100})
+
+    async def empty_count(*args):
+        return {}
+
+    q.check_counts = empty_count
+    await Evaluation(config, state, q, published, FakeNotifier(), clock).run()
+    [s] = published.of(bus.SLO_EVALUATED)
+    assert s["current"] == 99.0 and len(q.calls) == 4
+
+
+async def test_queryclient_missing_common_url_is_an_error():
+    """COMMON_URL unset raises, so evaluation falls back to ClickHouse."""
+
+    def no_http(request):
+        pytest.fail("ingest read made an HTTP request without COMMON_URL")
+
+    client = QueryClient("http://query.invalid", common_url="", client=httpx.AsyncClient(transport=httpx.MockTransport(no_http)))
+    now = datetime.now(UTC)
+    with pytest.raises(QueryError):
+        await client.check_counts(ORG, "monitor", now - timedelta(minutes=5), now)
+    with pytest.raises(QueryError):
+        await client.watermarks(ORG)
+    await client.aclose()
 
 
 async def test_quiet_latency_slo_makes_no_clickhouse_calls(config, state, published, clock):

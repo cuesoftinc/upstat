@@ -754,6 +754,91 @@ func TestFlushStagedRetainsRowsOnFailure(t *testing.T) {
 	}
 }
 
+// TestFlushStagedLeaseOwnerFencing (#402 audit): a flusher whose lease lapsed
+// cannot release, delete, or aggregate rows a later flusher owns.
+func TestFlushStagedLeaseOwnerFencing(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("Homepage"), Target: ptr("https://example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE monitors SET next_run_at = now() - interval '5 seconds'`)
+		return err
+	})
+	e.prober.fail["us-east4"] = true
+	if err := e.s.RunChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	claim := func(owner string) []repository.StagedResult {
+		var out []repository.StagedResult
+		if err := e.db.AsSystem(ctx, func(tx pgx.Tx) (err error) {
+			out, err = repository.ClaimStaged(ctx, tx, 10, time.Minute, owner)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	first := claim("owner-a")
+	if len(first) != 1 {
+		t.Fatalf("first claim = %d rows; want 1", len(first))
+	}
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE check_staging SET leased_until = now() - interval '1 second'`)
+		return err
+	})
+	second := claim("owner-b")
+	if len(second) != 1 || second[0].ID != first[0].ID {
+		t.Fatalf("second claim = %+v; want the same row", second)
+	}
+	ids := []int64{first[0].ID}
+
+	if err := e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		return repository.ReleaseStaged(ctx, tx, ids, "owner-a")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var owner string
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT lease_owner FROM check_staging WHERE id = $1`, ids[0]).Scan(&owner)
+	})
+	if owner != "owner-b" {
+		t.Fatalf("stale owner cleared lease of %q", owner)
+	}
+
+	var staleDelete []repository.StagedResult
+	if err := e.db.AsSystem(ctx, func(tx pgx.Tx) (err error) {
+		staleDelete, err = repository.DeleteStaged(ctx, tx, ids, "owner-a")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(staleDelete) != 0 {
+		t.Fatalf("stale owner deleted %d rows; want 0", len(staleDelete))
+	}
+	var currentDelete []repository.StagedResult
+	if err := e.db.AsSystem(ctx, func(tx pgx.Tx) (err error) {
+		currentDelete, err = repository.DeleteStaged(ctx, tx, ids, "owner-b")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(currentDelete) != 1 {
+		t.Fatalf("current owner deleted %d rows; want 1", len(currentDelete))
+	}
+	var staged int
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM check_staging WHERE monitor_id = $1`, m.ID).Scan(&staged)
+	})
+	if staged != 0 {
+		t.Fatalf("staged rows = %d; want 0", staged)
+	}
+}
+
 func transition(m *model.Monitor, org string, seq int, from, to string) json.RawMessage {
 	raw, _ := json.Marshal(map[string]any{"id": uuid.NewString(), "monitor_id": m.ID, "org_id": org, "seq": seq, "from": from, "to": to,
 		"cause": "timeout", "at": time.Now().UTC(), "regions": map[string]bool{"us-central1": false}, "consecutive_failures": 3})

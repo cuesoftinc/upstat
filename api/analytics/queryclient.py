@@ -86,7 +86,8 @@ class QueryClient:
         # fail-open querying, loudly: log once per call site instead of
         # silently no-oping the feature in cloud.
         if not getattr(self, "_common_base", ""):
-            return {}
+            log.warning("COMMON_URL is not set; ingest reads unavailable, callers will fall back to ClickHouse")
+            raise QueryError(0, "config", "COMMON_URL is not set; ingest reads unavailable")
         if not self._token and self._cloud:
             log.warning("COMMON_URL ingest reads need INTERNAL_TOKEN on Cloud Run; watermarks fail open to querying")
         response = await self._client.get(f"{self._common_base}{path}", params=params, headers=await self._headers())

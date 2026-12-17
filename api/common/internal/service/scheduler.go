@@ -267,9 +267,10 @@ func (s *Services) FlushStaged(ctx context.Context) error {
 		return fmt.Errorf("staged check results cannot flush: OTLP_LOADER_ENDPOINT is not set")
 	}
 	for range flushMaxRounds {
+		owner := uuid.NewString()
 		var claimed []repository.StagedResult
 		if err := s.DB.AsSystem(ctx, func(tx pgx.Tx) (err error) {
-			claimed, err = repository.ClaimStaged(ctx, tx, flushBatch, flushLease)
+			claimed, err = repository.ClaimStaged(ctx, tx, flushBatch, flushLease, owner)
 			return err
 		}); err != nil {
 			return err
@@ -290,7 +291,7 @@ func (s *Services) FlushStaged(ctx context.Context) error {
 			slog.WarnContext(ctx, "staged check results not loaded into telemetry; will retry", "results", len(results), "error", err)
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			if rerr := s.DB.AsSystem(rctx, func(tx pgx.Tx) error { return repository.ReleaseStaged(rctx, tx, ids) }); rerr != nil {
+			if rerr := s.DB.AsSystem(rctx, func(tx pgx.Tx) error { return repository.ReleaseStaged(rctx, tx, ids, owner) }); rerr != nil {
 				slog.WarnContext(ctx, "staged-result leases not released; they lapse on their own", "results", len(ids), "error", rerr)
 			}
 			return err
@@ -300,15 +301,22 @@ func (s *Services) FlushStaged(ctx context.Context) error {
 		// Aggregates fold in the same transaction as the delete (#404), so
 		// Postgres SLI state and staging emptiness move together.
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		err := s.DB.AsSystem(dctx, func(tx pgx.Tx) error {
-			if err := repository.RecordFlushAggregates(dctx, tx, claimed); err != nil {
+		var finalized []repository.StagedResult
+		finalizeErr := s.DB.AsSystem(dctx, func(tx pgx.Tx) error {
+			owned, err := repository.DeleteStaged(dctx, tx, ids, owner)
+			if err != nil {
 				return err
 			}
-			return repository.DeleteStaged(dctx, tx, ids)
+			finalized = owned
+			return repository.RecordFlushAggregates(dctx, tx, finalized)
 		})
 		cancel()
-		if err != nil {
-			return fmt.Errorf("deleting flushed staged results: %w", err)
+		if finalizeErr != nil {
+			return fmt.Errorf("deleting flushed staged results: %w", finalizeErr)
+		}
+		if len(finalized) != len(ids) {
+			slog.WarnContext(ctx, "staged-result lease lost before finalize; remaining rows left for current owner",
+				"claimed", len(ids), "finalized", len(finalized))
 		}
 	}
 	return nil

@@ -9,8 +9,10 @@
 -- (tick ids are deterministic, scheduler.go), so staging is idempotent and a
 -- flush retry after a crash cannot double-stage. The flush claims rows with
 -- a lease (FOR UPDATE SKIP LOCKED), so concurrent flushers never send the
--- same row twice concurrently; a crash between ClickHouse ack and the
--- delete re-sends the batch, and readers dedupe by (tick_id, region).
+-- same row twice concurrently. Each claim records its owner: a flusher whose
+-- lease lapsed can no longer release, delete, or aggregate rows a later
+-- flusher owns. A crash between ClickHouse ack and the delete re-sends the
+-- batch, and readers dedupe by (tick_id, region).
 CREATE TABLE check_staging (
   id              bigserial PRIMARY KEY,
   org_id          uuid NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
@@ -30,6 +32,7 @@ CREATE TABLE check_staging (
   cert_not_after  timestamptz,
   staged_at       timestamptz NOT NULL DEFAULT now(),
   leased_until    timestamptz,
+  lease_owner     text,
   UNIQUE (tick_id, region)
 );
 CREATE INDEX check_staging_due ON check_staging (leased_until, staged_at);

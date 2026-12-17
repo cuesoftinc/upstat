@@ -234,7 +234,9 @@ class Evaluation:
             if counts is not None:
                 try:
                     out = await counts(org, slo["monitor_id"], now - window, now)
-                    return float(out.get("passing", 0) or 0), float(out.get("checks", 0) or 0)
+                    if "passing" not in out or "checks" not in out:
+                        raise ValueError("malformed check-counts response")
+                    return float(out.get("passing") or 0), float(out.get("checks") or 0)
                 except Exception as exc:
                     log.warning("check SLI postgres read failed; falling back to clickhouse",
                                 extra={"slo_id": slo["id"], "error": type(exc).__name__})
