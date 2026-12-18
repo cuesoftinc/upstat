@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Synthetic (multi-step) checks now alert like uptime monitors: after 3 consecutive failed runs a check transitions to `down`, notifies its `signal=synthetic` rule channels (webhook `synthetic.down|recovered`, email), and opens an auto-incident; the next passing run recovers and closes it (#326, OBS-011).
 - Enter the emailed six-digit code in the app to verify email channels.
 - Email alert channels require a one-time six-digit code, with a 15-minute expiry and three attempts, before they can be used (#368).
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).

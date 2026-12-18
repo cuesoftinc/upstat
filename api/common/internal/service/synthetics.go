@@ -6,17 +6,23 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cuesoftinc/upstat/api/common/internal/model"
 	"github.com/cuesoftinc/upstat/api/common/internal/repository"
+	"github.com/cuesoftinc/upstat/api/common/pkg/bus"
 )
 
 // Synthetics beyond HTTP (pages.md B7, OBS-011): multi-step API checks
 // run by the probe; browser checks are stored and listed, and run as a
 // failing step until the probe gains a browser (recorded in decisions.md).
+
+// syntheticFailureThreshold is the consecutive failures that move a check
+// down, matching the monitor default.
+const syntheticFailureThreshold = 3
 
 type StepInput struct {
 	Kind       string `json:"kind"`
@@ -170,6 +176,15 @@ func (s *Services) UpdateSynthetic(ctx context.Context, c *Caller, id string, in
 
 func (s *Services) DeleteSynthetic(ctx context.Context, c *Caller, id string) error {
 	return s.inOrg(ctx, c, "member", func(tx pgx.Tx) error {
+		check, err := repository.GetSynthetic(ctx, tx, id)
+		if err != nil {
+			return orNotFound(err, "check")
+		}
+		// Resolve before the delete nulls synthetic_check_id (ON DELETE SET
+		// NULL), so a down check's auto-incident never orphans open.
+		if err := s.closeSyntheticIncident(ctx, tx, id, check.Name+" deleted"); err != nil {
+			return err
+		}
 		return orNotFound(repository.DeleteSynthetic(ctx, tx, id), "check")
 	})
 }
@@ -196,6 +211,12 @@ func (s *Services) GetRun(ctx context.Context, c *Caller, id, runID string) (*mo
 	return out, err
 }
 
+// RunSyntheticScheduled runs a check as the scheduler would; exported for
+// tests and the internal smoke harness.
+func (s *Services) RunSyntheticScheduled(ctx context.Context, check model.SyntheticCheck) (*model.SyntheticRun, error) {
+	return s.runSynthetic(ctx, check, true)
+}
+
 // RunSyntheticNow runs a check once, now (the builder's "Run once").
 func (s *Services) RunSyntheticNow(ctx context.Context, c *Caller, id string) (*model.SyntheticRun, error) {
 	check, err := s.GetSynthetic(ctx, c, id)
@@ -206,10 +227,10 @@ func (s *Services) RunSyntheticNow(ctx context.Context, c *Caller, id string) (*
 		return nil, err
 	}
 	check.OrgID = c.OrgID
-	return s.runSynthetic(ctx, *check)
+	return s.runSynthetic(ctx, *check, false)
 }
 
-func (s *Services) runSynthetic(ctx context.Context, check model.SyntheticCheck) (*model.SyntheticRun, error) {
+func (s *Services) runSynthetic(ctx context.Context, check model.SyntheticCheck, scheduled bool) (*model.SyntheticRun, error) {
 	regions := s.Config.Regions()
 	if len(regions) == 0 {
 		return nil, &Error{Status: 503, Code: "unavailable", Message: "no probe region is configured"}
@@ -238,7 +259,60 @@ func (s *Services) runSynthetic(ctx context.Context, check model.SyntheticCheck)
 	var out *model.SyntheticRun
 	err = s.DB.AsOrg(ctx, check.OrgID, func(tx pgx.Tx) (err error) {
 		out, err = repository.InsertRun(ctx, tx, check.OrgID, run)
-		return err
+		if err != nil {
+			return err
+		}
+		if !scheduled {
+			return nil // manual "Run once" is diagnostics, never alerting input
+		}
+		return s.recordSyntheticOutcome(ctx, tx, check, run, started)
 	})
 	return out, err
+}
+
+// recordSyntheticOutcome advances the check's alert state for this run and,
+// at the threshold or on recovery, stores the transition and enqueues it
+// for the notifier and incident consumer in the same transaction.
+func (s *Services) recordSyntheticOutcome(ctx context.Context, tx pgx.Tx, check model.SyntheticCheck, run model.SyntheticRun, at time.Time) error {
+	if check.Kind == "browser" {
+		// The probe cannot run browser checks yet (one failed step, S-13);
+		// alerting on them would page for a check that can only fail.
+		return nil
+	}
+	st, err := repository.LockSyntheticAlertState(ctx, tx, check.ID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil // deleted meanwhile
+		}
+		return err
+	}
+	var failures int
+	var transition *repository.SyntheticTransition
+	status := st.Status
+	switch {
+	case run.Status == "fail":
+		failures = st.ConsecutiveFailures + 1
+		if st.Status != "down" && failures >= syntheticFailureThreshold {
+			status = "down"
+			transition = &repository.SyntheticTransition{ID: uuid.NewString(), OrgID: check.OrgID, CheckID: check.ID,
+				From: st.Status, To: status, Cause: "error", ConsecutiveFailures: failures, At: at}
+		}
+	case st.Status == "down":
+		status = "up"
+		transition = &repository.SyntheticTransition{ID: uuid.NewString(), OrgID: check.OrgID, CheckID: check.ID,
+			From: "down", To: status, Cause: "", ConsecutiveFailures: 0, At: at}
+	case st.Status == "pending":
+		status = "up"
+		transition = &repository.SyntheticTransition{ID: uuid.NewString(), OrgID: check.OrgID, CheckID: check.ID,
+			From: "pending", To: status, Cause: "", ConsecutiveFailures: 0, At: at}
+	}
+	stored, err := repository.RecordSyntheticFailure(ctx, tx, check.ID, status, failures, transition)
+	if err != nil || stored == nil {
+		return err
+	}
+	return repository.Enqueue(ctx, tx, bus.EventSyntheticTransition, check.ID, stored.ID, map[string]any{
+		"id": stored.ID, "check_id": check.ID, "org_id": check.OrgID, "seq": stored.Seq,
+		"from": stored.From, "to": stored.To, "cause": stored.Cause, "at": stored.At,
+		"consecutive_failures": stored.ConsecutiveFailures, "name": check.Name, "kind": check.Kind,
+	})
 }

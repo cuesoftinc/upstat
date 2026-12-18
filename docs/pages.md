@@ -256,7 +256,7 @@ maturity.
 | OBS-008 | Incident management (sev, roles, timeline, postmortem) | Should | OBS-006 |
 | OBS-009 | SLOs + burn-rate monitors | Should | OBS-002 |
 | OBS-010 | Service catalog | Should | OBS-004 |
-| OBS-011 | Synthetics beyond HTTP (multi-step API, browser checks) | Later | B7 |
+| OBS-011 | Synthetics beyond HTTP (multi-step API, browser checks) | Multi-step alerting shipped (#388); browser run + multi-region post-1.0 | B7 |
 | OBS-012 | Log patterns, archives; usage metering | Later | OBS-003 |
 
 Cross-refs: ingestion/storage architecture + supersession note →

@@ -39,6 +39,114 @@ def transition(seq, frm, to):
             "at": "2026-10-28T12:00:00Z", "regions": {}, "consecutive_failures": 3}
 
 
+SYN = "6c2a9d1e-3b4f-4a6c-8d7e-9f0a1b2c3d4e"
+
+
+def synthetic_transition(seq, frm, to):
+    return {"id": str(uuid.uuid4()), "check_id": SYN, "org_id": ORG, "seq": seq, "from": frm, "to": to, "cause": "error",
+            "at": "2026-10-28T12:00:00Z", "consecutive_failures": 3, "name": "Checkout flow", "kind": "multi_step"}
+
+
+def synthetic_setup(config, signal="synthetic"):
+    setup(config)
+    rule = next(iter(config.rules.values()))
+    rule["signal"] = signal
+    rule["name"] = "Checkout alerts"
+    rule["query_string"] = f"check:{SYN}"
+
+
+async def test_synthetic_down_and_recovered_notify_matching_rules(config, state, published, clock):
+    synthetic_setup(config)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "https://upstat.example", clock)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    await n.on_synthetic_transition(synthetic_transition(2, "down", "up"), None)
+    assert [s["event"] for s in sender.sent] == ["synthetic.down", "synthetic.recovered"]
+    assert "Checkout flow" in sender.sent[0]["subject"]
+    assert "/dashboard/uptime/checks/" in sender.sent[0]["text"]
+    states = [d["state"] for d in published.of(bus.DELIVERY)]
+    assert states == ["delivered", "delivered"]
+
+
+async def test_synthetic_transition_also_matches_uptime_rules_selecting_it(config, state, published, clock):
+    synthetic_setup(config, signal="uptime")
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    assert [s["event"] for s in sender.sent] == ["synthetic.down"]
+
+
+async def test_synthetic_rule_without_check_selection_never_fires(config, state, published, clock):
+    synthetic_setup(config)
+    next(iter(config.rules.values()))["query_string"] = ""
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    assert sender.sent == []
+
+
+async def test_synthetic_flapping_yields_one_flapping_alert(config, state, published, clock):
+    synthetic_setup(config)
+    next(iter(config.rules.values()))["notify"]["cooldown_minutes"] = 0
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    seq, status = 0, "up"
+    for _ in range(12):
+        nxt = "down" if status == "up" else "up"
+        seq += 1
+        await n.on_synthetic_transition(synthetic_transition(seq, status, nxt), None)
+        status = nxt
+        clock.t += 60
+    events = [s["event"] for s in sender.sent]
+    assert events.count("synthetic.flapping") == 1
+
+
+async def test_stale_synthetic_down_does_not_rewind_state(config, state, published, clock):
+    synthetic_setup(config)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    clock.t += 60
+    await n.on_synthetic_transition(synthetic_transition(2, "down", "up"), None)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)  # stale replay
+    current = await state.get(f"synthetic:{SYN}")
+    assert current["status"] == "up"
+
+
+async def test_quoted_spaced_name_matches(config, state, published, clock):
+    synthetic_setup(config)
+    next(iter(config.rules.values()))["query_string"] = 'check:"Checkout flow"'
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    assert [s["event"] for s in sender.sent] == ["synthetic.down"]
+
+
+async def test_equal_seq_synthetic_replay_does_not_redispatch(config, state, published, clock):
+    synthetic_setup(config)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    # Crash window: seq 1 was dispatched and its state written, but tx:{id}
+    # was never recorded — the replay must be stopped by the seq guard alone.
+    await state.put(f"synthetic:{SYN}", {"id": SYN, "name": "Checkout flow", "kind": "multi_step", "org_id": ORG,
+                                         "synthetic": True, "seq": 1, "status": "down", "consecutive_failures": 3})
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    assert sender.sent == []
+
+
+async def test_synthetic_renotify_emits_synthetic_event(config, state, published, clock):
+    synthetic_setup(config)
+    next(iter(config.rules.values()))["notify"]["renotify_minutes"] = 10
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "https://upstat.example", clock)
+    await n.on_synthetic_transition(synthetic_transition(1, "pending", "down"), None)
+    clock.t += 11 * 60
+    await n.renotify()
+    events = [s["event"] for s in sender.sent]
+    assert "synthetic.renotify" in events
+    assert "/dashboard/uptime/checks/" in sender.sent[-1]["text"]
+
+
 async def test_down_and_recovered_are_both_delivered_in_order_inside_cooldown(config, state, published, clock):
     setup(config)
     sender = FakeSender()

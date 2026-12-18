@@ -150,14 +150,16 @@ func run() error {
 		}}
 
 	consumer, err := bus.NewConsumer(cfg.Kafka, "upstat-common", bus.TopicResults, map[string]bus.Handler{
-		bus.EventTransition:    s.OnTransition,
-		bus.EventDelivery:      s.OnDelivery,
-		bus.EventRuleEvaluated: s.OnRuleEvaluated,
-		bus.EventSLOEvaluated:  s.OnSLOEvaluated,
-		bus.EventInsight:       s.OnInsight,
+		bus.EventTransition:          s.OnTransition,
+		bus.EventSyntheticTransition: s.OnSyntheticTransition,
+		bus.EventDelivery:            s.OnDelivery,
+		bus.EventRuleEvaluated:       s.OnRuleEvaluated,
+		bus.EventSLOEvaluated:        s.OnSLOEvaluated,
+		bus.EventInsight:             s.OnInsight,
 	}, map[string]bus.Failure{
-		bus.EventTransition: service.LogFailure(bus.EventTransition),
-		bus.EventDelivery:   service.LogFailure(bus.EventDelivery),
+		bus.EventTransition:          service.LogFailure(bus.EventTransition),
+		bus.EventSyntheticTransition: service.LogFailure(bus.EventSyntheticTransition),
+		bus.EventDelivery:            service.LogFailure(bus.EventDelivery),
 	}, contract, blobs)
 	if err != nil {
 		return err

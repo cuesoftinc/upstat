@@ -133,19 +133,20 @@ type IncidentRoles struct {
 }
 
 type Incident struct {
-	ID            string        `json:"id"`
-	OrgID         string        `json:"org_id"`
-	Key           string        `json:"key"`
-	Title         string        `json:"title"`
-	Sev           int           `json:"sev"`
-	Status        string        `json:"status"`
-	Roles         IncidentRoles `json:"roles"`
-	StartedAt     time.Time     `json:"started_at"`
-	ResolvedAt    *time.Time    `json:"resolved_at"`
-	PostmortemKey *string       `json:"postmortem_key"`
-	Services      []string      `json:"services"`
-	Source        string        `json:"source"`
-	MonitorID     *string       `json:"monitor_id,omitempty"`
+	ID               string        `json:"id"`
+	OrgID            string        `json:"org_id"`
+	Key              string        `json:"key"`
+	Title            string        `json:"title"`
+	Sev              int           `json:"sev"`
+	Status           string        `json:"status"`
+	Roles            IncidentRoles `json:"roles"`
+	StartedAt        time.Time     `json:"started_at"`
+	ResolvedAt       *time.Time    `json:"resolved_at"`
+	PostmortemKey    *string       `json:"postmortem_key"`
+	Services         []string      `json:"services"`
+	Source           string        `json:"source"`
+	MonitorID        *string       `json:"monitor_id,omitempty"`
+	SyntheticCheckID *string       `json:"synthetic_check_id,omitempty"`
 }
 
 type TimelineEntry struct {
@@ -327,6 +328,7 @@ type SyntheticCheck struct {
 	Steps           []SyntheticStep `json:"steps"`
 	Browser         *BrowserConfig  `json:"browser"`
 	IntervalSeconds int             `json:"interval_seconds"`
+	Status          string          `json:"status"`
 	LastRunID       *string         `json:"last_run_id"`
 	LastRunStatus   *string         `json:"last_run_status"`
 	LastRunAt       *time.Time      `json:"last_run_at"`

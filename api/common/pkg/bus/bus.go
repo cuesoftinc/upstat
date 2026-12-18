@@ -25,14 +25,15 @@ import (
 // Events (system-design.md §5.4): the envelope's type, and the schema its
 // data must match (api/common/contract/<event>.schema.json).
 const (
-	EventConfigChanged   = "upstat.config.changed"
-	EventSyntheticResult = "upstat.synthetics.result"
-	EventVerifyRequested = "upstat.alerting.verify_requested"
-	EventTransition      = "upstat.monitor.transition"
-	EventDelivery        = "upstat.alerting.delivery"
-	EventRuleEvaluated   = "upstat.rule.evaluated"
-	EventSLOEvaluated    = "upstat.slo.evaluated"
-	EventInsight         = "upstat.insights.generated"
+	EventConfigChanged       = "upstat.config.changed"
+	EventSyntheticResult     = "upstat.synthetics.result"
+	EventSyntheticTransition = "upstat.synthetics.transition"
+	EventVerifyRequested     = "upstat.alerting.verify_requested"
+	EventTransition          = "upstat.monitor.transition"
+	EventDelivery            = "upstat.alerting.delivery"
+	EventRuleEvaluated       = "upstat.rule.evaluated"
+	EventSLOEvaluated        = "upstat.slo.evaluated"
+	EventInsight             = "upstat.insights.generated"
 )
 
 // Topics are the lanes of the shared bus, which every product reads and
@@ -47,14 +48,15 @@ const Product = "upstat."
 
 // TopicFor names the lane an event travels on.
 var TopicFor = map[string]string{
-	EventConfigChanged:   TopicRequests,
-	EventSyntheticResult: TopicRequests,
-	EventVerifyRequested: TopicRequests,
-	EventTransition:      TopicResults,
-	EventDelivery:        TopicResults,
-	EventRuleEvaluated:   TopicResults,
-	EventSLOEvaluated:    TopicResults,
-	EventInsight:         TopicResults,
+	EventConfigChanged:       TopicRequests,
+	EventSyntheticResult:     TopicRequests,
+	EventSyntheticTransition: TopicResults,
+	EventVerifyRequested:     TopicRequests,
+	EventTransition:          TopicResults,
+	EventDelivery:            TopicResults,
+	EventRuleEvaluated:       TopicResults,
+	EventSLOEvaluated:        TopicResults,
+	EventInsight:             TopicResults,
 }
 
 // Producers send envelopeVersion; consumers accept supportedMajor only.

@@ -301,7 +301,7 @@ func SlugOwner(ctx context.Context, tx pgx.Tx, slug string) (orgID string, updat
 
 // ── Synthetics (multi-step and browser checks, pages.md B7) ────────────
 
-const syntheticColumns = `id, org_id, name, kind, steps, browser, interval_s, last_run_id, last_run_status, last_run_at,
+const syntheticColumns = `id, org_id, name, kind, steps, browser, interval_s, status, last_run_id, last_run_status, last_run_at,
 	created_at, updated_at`
 
 func scanSynthetic(r pgx.Row) (*model.SyntheticCheck, error) { return scanSyntheticWith(r) }
@@ -310,7 +310,7 @@ func scanSynthetic(r pgx.Row) (*model.SyntheticCheck, error) { return scanSynthe
 func scanSyntheticWith(r pgx.Row, extra ...any) (*model.SyntheticCheck, error) {
 	var c model.SyntheticCheck
 	var steps, browser []byte
-	dest := append([]any{&c.ID, &c.OrgID, &c.Name, &c.Kind, &steps, &browser, &c.IntervalSeconds, &c.LastRunID, &c.LastRunStatus,
+	dest := append([]any{&c.ID, &c.OrgID, &c.Name, &c.Kind, &steps, &browser, &c.IntervalSeconds, &c.Status, &c.LastRunID, &c.LastRunStatus,
 		&c.LastRunAt, &c.CreatedAt, &c.UpdatedAt}, extra...)
 	if err := r.Scan(dest...); err != nil {
 		return nil, err
@@ -464,4 +464,84 @@ func GetRun(ctx context.Context, tx pgx.Tx, checkID, id string) (*model.Syntheti
 func PruneRuns(ctx context.Context, tx pgx.Tx, olderThan time.Duration) (int64, error) {
 	tag, err := tx.Exec(ctx, `DELETE FROM synthetic_runs WHERE started_at < now() - make_interval(secs => $1)`, olderThan.Seconds())
 	return tag.RowsAffected(), err
+}
+
+// SyntheticTransition is one persisted synthetic state change.
+type SyntheticTransition struct {
+	ID, OrgID, CheckID, From, To, Cause string
+	Seq                                 int64
+	ConsecutiveFailures                 int
+	At                                  time.Time
+}
+
+// InsertSyntheticTransition stores a transition once; false when
+// (check, seq) was already recorded or the check is gone.
+func InsertSyntheticTransition(ctx context.Context, tx pgx.Tx, t SyntheticTransition) (bool, error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO synthetic_transitions (id, org_id, check_id, seq, from_status, to_status, cause,
+			consecutive_failures, at)
+		SELECT $1, s.org_id, s.id, $4, $5, $6, $7, $8, $9 FROM synthetics s WHERE s.id = $3 AND s.org_id = $2 FOR SHARE OF s
+		ON CONFLICT DO NOTHING`,
+		t.ID, t.OrgID, t.CheckID, t.Seq, t.From, t.To, t.Cause, t.ConsecutiveFailures, t.At)
+	if err != nil {
+		return false, translate(err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ApplySyntheticTransition materializes the check status from its newest
+// transition; an older one leaves it alone.
+func ApplySyntheticTransition(ctx context.Context, tx pgx.Tx, t SyntheticTransition) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE synthetics SET status = $2, consecutive_failures = $3, last_transition_seq = $4,
+			updated_at = now()
+		WHERE id = $1 AND last_transition_seq < $4`, t.CheckID, t.To, t.ConsecutiveFailures, t.Seq)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// SyntheticName is the check's display name.
+func SyntheticName(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+	var name string
+	return name, translate(tx.QueryRow(ctx, `SELECT name FROM synthetics WHERE id = $1`, id).Scan(&name))
+}
+
+// SyntheticAlertState is the check's alert state under the row lock the
+// caller holds while deciding and recording a transition.
+type SyntheticAlertState struct {
+	Status              string
+	ConsecutiveFailures int
+	LastTransitionSeq   int64
+}
+
+// LockSyntheticAlertState reads the check for update.
+func LockSyntheticAlertState(ctx context.Context, tx pgx.Tx, id string) (*SyntheticAlertState, error) {
+	var st SyntheticAlertState
+	err := tx.QueryRow(ctx, `SELECT status, consecutive_failures, last_transition_seq FROM synthetics WHERE id = $1 FOR UPDATE`, id).
+		Scan(&st.Status, &st.ConsecutiveFailures, &st.LastTransitionSeq)
+	if err != nil {
+		return nil, translate(err)
+	}
+	return &st, nil
+}
+
+// RecordSyntheticFailure advances the failure count and, when a transition
+// is due, bumps the sequence in the same statement; the consumer stores
+// the row when it handles the event. The caller passes a nil transition
+// below the threshold; recovering clears the count. It returns the
+// transition with its sequence, or nil.
+func RecordSyntheticFailure(ctx context.Context, tx pgx.Tx, id, to string, failures int, t *SyntheticTransition) (*SyntheticTransition, error) {
+	if t == nil {
+		_, err := tx.Exec(ctx, `UPDATE synthetics SET consecutive_failures = $2, updated_at = now() WHERE id = $1`, id, failures)
+		return nil, err
+	}
+	var seq int64
+	err := tx.QueryRow(ctx, `UPDATE synthetics SET status = $2, consecutive_failures = $3,
+			last_transition_seq = last_transition_seq + 1, updated_at = now()
+		WHERE id = $1 RETURNING last_transition_seq`, id, to, failures).Scan(&seq)
+	if err != nil {
+		return nil, translate(err)
+	}
+	t.Seq = seq
+	return t, nil
 }

@@ -99,7 +99,7 @@ class Evaluation:
                     failed += 1
             if not cut:
                 await self._state.put("slo:last", {"at": now_ts})
-        rules = [r for r in self._config.rules.values() if r["signal"] != "uptime"]
+        rules = [r for r in self._config.rules.values() if r["signal"] not in ("uptime", "synthetic")]
         cursor = (await self._state.get("rules:cursor") or {"at": 0})["at"] % len(rules) if rules else 0
         for rule in rules[cursor:] + rules[:cursor]:
             if left() is not None and left() <= 0:
