@@ -94,19 +94,50 @@ func (r *fakeResults) setFail(fail bool) {
 }
 
 type fakeTelemetry struct {
-	mu      sync.Mutex
-	calls   int
-	hasData bool
+	mu        sync.Mutex
+	calls     int
+	uptimeErr error
+	uptimeN   int
+	hasData   bool
+}
+
+func (t *fakeTelemetry) setUptimeErr(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.uptimeErr = err
+}
+
+func (t *fakeTelemetry) uptimeCalls() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.uptimeN
 }
 
 func (t *fakeTelemetry) History(context.Context, string, string) (map[string]any, error) {
 	return map[string]any{}, nil
 }
-func (t *fakeTelemetry) Uptime(_ context.Context, _ string, ids []string, _ int) (map[string]service.UptimeSummary, error) {
+func (t *fakeTelemetry) Uptime(_ context.Context, _ string, ids []string, n int) (map[string]service.UptimeSummary, error) {
+	t.mu.Lock()
+	t.uptimeN++
+	uerr := t.uptimeErr
+	t.mu.Unlock()
+	if uerr != nil {
+		return nil, uerr
+	}
+	if n <= 0 {
+		n = 90
+	}
+	// Mirror api/query: a full n-day strip ending today, every day at
+	// the same percentage (no per-day gaps), so shape checks are honest.
 	out := map[string]service.UptimeSummary{}
 	for _, id := range ids {
+		days := make([]model.UptimeDay, n)
+		for i := range days {
+			p := 99.5
+			days[i] = model.UptimeDay{Date: time.Now().UTC().AddDate(0, 0, i-n+1).Format("2006-01-02"), UptimePct: &p}
+		}
 		p := 99.5
-		out[id] = service.UptimeSummary{Days: []model.UptimeDay{}, UptimePct: &p}
+		out[id] = service.UptimeSummary{Days: days, UptimePct: &p}
 	}
 	return out, nil
 }
@@ -1175,6 +1206,267 @@ func TestPublicStatusPage(t *testing.T) {
 	}
 	if _, err := e.s.PublicStatusPage(ctx, "nope"); code(err) != "not_found" {
 		t.Fatalf("unknown slug: %v", err)
+	}
+}
+
+// #406: bars are written per monitor at each flush and the public page
+// reads them from Postgres; with ClickHouse (telemetry) unreachable the
+// last good bars still show, and no seed call is made once a snapshot
+// exists.
+func TestPublicStatusPageBarsFromPostgresWithoutTelemetry(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "bars@example.com", "Barsco")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("API"), Target: ptr("https://api.example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.SaveStatusPage(ctx, c, model.StatusPageConfig{Name: "Bars", Slug: "bars",
+		Components: []model.StatusComponentConfig{{ID: "draft_1", Name: "API", MonitorID: &m.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	// One answered pass, then flush: the flush tx must write the snapshot.
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE monitors SET next_run_at = now() - interval '5 seconds'`)
+		return err
+	})
+	if err := e.s.RunChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.FlushStaged(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// ClickHouse away now: the page must still show the stored bars and
+	// make no telemetry call at all for a monitor that has a snapshot.
+	e.telemetry.setUptimeErr(errors.New("clickhouse unreachable"))
+	before := e.telemetry.uptimeCalls()
+	page, err := e.s.PublicStatusPage(ctx, "bars")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Components) != 1 {
+		t.Fatalf("components = %d; want 1", len(page.Components))
+	}
+	comp := page.Components[0]
+	if len(comp.Days) != 90 {
+		t.Fatalf("strip length = %d; want 90 days", len(comp.Days))
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	foundToday := false
+	for _, d := range comp.Days {
+		if d.Date == today {
+			foundToday = true
+			// Both fake probe regions answered OK, so today must be 100%.
+			if d.UptimePct == nil || *d.UptimePct != 100 {
+				t.Fatalf("today pct = %v; want 100", d.UptimePct)
+			}
+		}
+	}
+	if !foundToday {
+		t.Fatalf("bars missing today %s", today)
+	}
+	// The fake prober answers TotalMs 123 in both regions: the flushed
+	// ok_total_ms latencies must surface as p95 123 (whole path).
+	if comp.P95Ms == nil || *comp.P95Ms != 123 {
+		t.Fatalf("p95 = %v; want 123 from flushed latencies", comp.P95Ms)
+	}
+	if got := e.telemetry.uptimeCalls(); got != before {
+		t.Fatalf("telemetry called %d times with a stored snapshot; want 0", got-before)
+	}
+}
+
+// #406 (reviewer blocking): an all-failed minute bucket has no passing
+// latencies; folding it must not send a nil ok_total_ms (SQL NULL) into
+// the NOT NULL column, which would roll back the whole flush finalize.
+func TestRecordFlushAggregatesAllFailedBucket(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "down@example.com", "Downco")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("API"), Target: ptr("https://api.example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)
+	rows := []repository.StagedResult{
+		{TickID: "f1", MonitorID: m.ID, OrgID: c.OrgID, Region: "us-central1", ScheduledAt: base, CheckedAt: base.Add(time.Second), OK: false},
+		{TickID: "f2", MonitorID: m.ID, OrgID: c.OrgID, Region: "us-east4", ScheduledAt: base, CheckedAt: base.Add(time.Second), OK: false},
+	}
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.RecordFlushAggregates(ctx, tx, rows)
+	}); err != nil {
+		t.Fatalf("all-failed bucket fold: %v", err)
+	}
+	checks, passing, err := e.s.CheckSLICounts(ctx, c.OrgID, m.ID, base, base.Add(time.Minute))
+	if err != nil || checks != 2 || passing != 0 {
+		t.Fatalf("counts = %d/%d (err %v); want 2/0", checks, passing, err)
+	}
+	// The latency array is stored (never NULL) and empty when all failed.
+	var n int
+	var isNull bool
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT ok_total_ms IS NULL, coalesce(array_length(ok_total_ms,1),0)
+			FROM check_agg_minute WHERE org_id = $1 AND monitor_id = $2`, c.OrgID, m.ID).Scan(&isNull, &n)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if isNull || n != 0 {
+		t.Fatalf("ok_total_ms null=%v len=%d; want non-null empty", isNull, n)
+	}
+}
+
+// #406 seed path: a monitor with checks but no snapshot yet (history
+// predating the flush snapshots) is seeded from telemetry on
+// first view (failed attempts retry), then served from Postgres.
+func TestPublicStatusPageSeedsBarsOnce(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "seed@example.com", "Seedco")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("API"), Target: ptr("https://api.example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.SaveStatusPage(ctx, c, model.StatusPageConfig{Name: "Seed", Slug: "seed",
+		Components: []model.StatusComponentConfig{{ID: "draft_1", Name: "API", MonitorID: &m.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	// No flush ran, so no snapshot exists: first view seeds from the fake.
+	// Give the fake a recognizable strip via its default 99.5 pct.
+	page, err := e.s.PublicStatusPage(ctx, "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Components[0].UptimePct == nil || *page.Components[0].UptimePct != 99.5 {
+		t.Fatalf("seeded pct = %v; want 99.5", page.Components[0].UptimePct)
+	}
+	if len(page.Components[0].Days) != 90 {
+		t.Fatalf("seeded strip = %d days; want 90", len(page.Components[0].Days))
+	}
+	if n := e.telemetry.uptimeCalls(); n != 1 {
+		t.Fatalf("seed calls = %d; want 1", n)
+	}
+	e.telemetry.setUptimeErr(errors.New("clickhouse unreachable"))
+	page, err = e.s.PublicStatusPage(ctx, "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Components[0].UptimePct == nil || *page.Components[0].UptimePct != 99.5 {
+		t.Fatalf("post-seed pct = %v; want stored 99.5", page.Components[0].UptimePct)
+	}
+	if len(page.Components[0].Days) != 90 {
+		t.Fatalf("post-seed strip = %d days; want stored 90", len(page.Components[0].Days))
+	}
+	if n := e.telemetry.uptimeCalls(); n != 1 {
+		t.Fatalf("telemetry calls after seed = %d; want still 1", n)
+	}
+}
+
+// #406 audit round-1 blocking: the first flush after a seed must not
+// destroy seeded history. Days before the earliest Postgres bucket keep
+// their seeded values; Postgres wins from its earliest day onward.
+func TestRefreshStatusBarsMergesSeededHistory(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "merge@example.com", "Mergeco")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("API"), Target: ptr("https://api.example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	seedPct := 88.0
+	seedDays := make([]model.UptimeDay, 90)
+	for i := range seedDays {
+		p := seedPct
+		seedDays[i] = model.UptimeDay{Date: now.AddDate(0, 0, i-89).Format("2006-01-02"), UptimePct: &p}
+	}
+	seed := map[string]repository.StatusBar{m.ID: {Days: seedDays, UptimePct: &seedPct}}
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.SaveStatusBars(ctx, tx, c.OrgID, seed, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// One passing check today (Postgres data starts today) — no flush
+	// needed: compute scans staged rows too, so stage it directly.
+	row := repository.StagedResult{TickID: "mg1", MonitorID: m.ID, OrgID: c.OrgID, Region: "us-central1",
+		ScheduledAt: now.Add(time.Minute), CheckedAt: now.Add(time.Minute), OK: true, TotalMs: 42}
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.StageResults(ctx, tx, []repository.StagedResult{row})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.RefreshStatusBars(ctx, tx, c.OrgID, []string{m.ID}, now.Add(time.Hour))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var merged map[string]repository.StatusBar
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		var err error
+		merged, err = repository.StatusBars(ctx, tx, c.OrgID, []string{m.ID})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bar := merged[m.ID]
+	if len(bar.Days) != 90 {
+		t.Fatalf("merged strip = %d days; want 90", len(bar.Days))
+	}
+	// 89 days ago: seeded 88 survives (before earliest Postgres day=today).
+	if d := bar.Days[0]; d.UptimePct == nil || *d.UptimePct != 88 {
+		t.Fatalf("oldest day pct = %v; want seeded 88", d.UptimePct)
+	}
+	// Today: Postgres wins (the one staged passing check).
+	last := bar.Days[len(bar.Days)-1]
+	if last.UptimePct == nil || *last.UptimePct != 100 {
+		t.Fatalf("today pct = %v; want Postgres 100", last.UptimePct)
+	}
+	if bar.P95Ms == nil || *bar.P95Ms != 42 {
+		t.Fatalf("p95 = %v; want 42 (staged latency path)", bar.P95Ms)
+	}
+}
+
+// #406 audit: the refresh monotonic guard and the seed DO NOTHING both
+// refuse to regress a fresher snapshot.
+func TestStatusBarUpsertGuards(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "guard@example.com", "Guardco")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("API"), Target: ptr("https://api.example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	mk := func(pct float64) map[string]repository.StatusBar {
+		p := pct
+		return map[string]repository.StatusBar{m.ID: {Days: []model.UptimeDay{{Date: "2026-01-01", UptimePct: &p}}, UptimePct: &p}}
+	}
+	// Fresh snapshot at T+1h.
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.SaveStatusBars(ctx, tx, c.OrgID, mk(50), now.Add(time.Hour))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A seed arriving later (computed earlier) must not clobber it.
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.SaveStatusBars(ctx, tx, c.OrgID, mk(99), now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A stale refresh (computed_at earlier) must not regress it either.
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return repository.RefreshStatusBars(ctx, tx, c.OrgID, []string{m.ID}, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]repository.StatusBar
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		var err error
+		out, err = repository.StatusBars(ctx, tx, c.OrgID, []string{m.ID})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out[m.ID].UptimePct == nil || *out[m.ID].UptimePct != 50 {
+		t.Fatalf("pct = %v; want untouched fresh 50", out[m.ID].UptimePct)
 	}
 }
 

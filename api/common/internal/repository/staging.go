@@ -156,8 +156,11 @@ func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) 
 		org, monitor string
 		bucket       time.Time
 	}
-	type aggRow struct{ checks, passing int64 }
-	aggs := map[aggKey]aggRow{}
+	type aggRow struct {
+		checks, passing int64
+		okTotalMs       []float64
+	}
+	aggs := map[aggKey]*aggRow{}
 	maxChecked := map[string]time.Time{}
 	for _, r := range rows {
 		if r.CheckedAt.After(maxChecked[r.OrgID]) {
@@ -165,19 +168,27 @@ func RecordFlushAggregates(ctx context.Context, tx pgx.Tx, rows []StagedResult) 
 		}
 		k := aggKey{r.OrgID, r.MonitorID, r.ScheduledAt.UTC().Truncate(time.Minute)}
 		a := aggs[k]
+		if a == nil {
+			// Non-nil from the start: pgx encodes a nil slice as SQL
+			// NULL, but ok_total_ms is NOT NULL (all-failed buckets
+			// have no passing latencies yet must still fold).
+			a = &aggRow{okTotalMs: []float64{}}
+			aggs[k] = a
+		}
 		a.checks++
 		if r.OK {
 			a.passing++
+			a.okTotalMs = append(a.okTotalMs, r.TotalMs)
 		}
-		aggs[k] = a
 	}
 	for k, a := range aggs {
-		if _, err := tx.Exec(ctx, `INSERT INTO check_agg_minute (org_id, monitor_id, bucket, checks, passing)
-			VALUES ($1,$2,$3,$4,$5)
+		if _, err := tx.Exec(ctx, `INSERT INTO check_agg_minute (org_id, monitor_id, bucket, checks, passing, ok_total_ms)
+			VALUES ($1,$2,$3,$4,$5,$6)
 			ON CONFLICT (org_id, monitor_id, bucket) DO UPDATE SET
 				checks = check_agg_minute.checks + EXCLUDED.checks,
-				passing = check_agg_minute.passing + EXCLUDED.passing`,
-			k.org, k.monitor, k.bucket, a.checks, a.passing); err != nil {
+				passing = check_agg_minute.passing + EXCLUDED.passing,
+				ok_total_ms = check_agg_minute.ok_total_ms || EXCLUDED.ok_total_ms`,
+			k.org, k.monitor, k.bucket, a.checks, a.passing, a.okTotalMs); err != nil {
 			return err
 		}
 	}

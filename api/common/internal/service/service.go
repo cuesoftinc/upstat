@@ -98,16 +98,13 @@ type Services struct {
 	Results   Results
 	Now       func() time.Time
 
-	statusCache *statusCache
-
 	// flushMu/lastFlush pace the batched ClickHouse load (#402) per instance.
 	flushMu   sync.Mutex
 	lastFlush time.Time
 }
 
 func New(db *repository.DB, s store.Store, cfg *config.Config, prober Prober, telemetry Telemetry, results Results) *Services {
-	return &Services{DB: db, Store: s, Config: cfg, Prober: prober, Telemetry: telemetry, Results: results, Now: time.Now,
-		statusCache: newStatusCache()}
+	return &Services{DB: db, Store: s, Config: cfg, Prober: prober, Telemetry: telemetry, Results: results, Now: time.Now}
 }
 
 // inOrg runs fn in the caller's org after checking their role.

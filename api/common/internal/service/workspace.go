@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -422,52 +421,14 @@ func (s *Services) SaveStatusPage(ctx context.Context, c *Caller, in model.Statu
 		}
 		return err
 	})
-	if err == nil {
-		s.statusCache.forget(in.Slug)
-	}
 	return out, err
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// statusCache holds the 90-day bars per slug for 5 minutes and serves the
-// last good copy when api/query is down (§6.7).
-type statusCache struct {
-	mu    sync.Mutex
-	bars  map[string]cachedBars
-	fresh time.Duration
-}
-
-type cachedBars struct {
-	at   time.Time
-	bars map[string]UptimeSummary
-}
-
-func newStatusCache() *statusCache {
-	return &statusCache{bars: map[string]cachedBars{}, fresh: 5 * time.Minute}
-}
-
-func (c *statusCache) get(slug string) (cachedBars, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b, ok := c.bars[slug]
-	return b, ok
-}
-
-func (c *statusCache) put(slug string, bars map[string]UptimeSummary, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.bars[slug] = cachedBars{at: now, bars: bars}
-}
-
-func (c *statusCache) forget(slug string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.bars, slug)
-}
-
-// PublicStatusPage is GET /v1/status/{slug}: live states from Postgres,
-// bars from api/query behind the cache.
+// PublicStatusPage is GET /v1/status/{slug}: live states and bars both
+// from Postgres (#406); api/query is consulted only to seed a monitor
+// that has no snapshot yet.
 func (s *Services) PublicStatusPage(ctx context.Context, slug string) (*model.StatusPage, error) {
 	var orgID string
 	var updatedAt time.Time
@@ -525,7 +486,7 @@ func (s *Services) PublicStatusPage(ctx context.Context, slug string) (*model.St
 	if err != nil {
 		return nil, err
 	}
-	bars := s.statusBars(ctx, slug, orgID, cfg)
+	bars := s.statusBars(ctx, orgID, cfg)
 	down, nodata, mapped := 0, 0, 0
 	for _, row := range cfg.Components {
 		comp := model.StatusComponent{Name: row.Name, Status: "pending", Days: []model.UptimeDay{}}
@@ -563,28 +524,106 @@ func (s *Services) PublicStatusPage(ctx context.Context, slug string) (*model.St
 	return page, nil
 }
 
-func (s *Services) statusBars(ctx context.Context, slug, orgID string, cfg *model.StatusPageConfig) map[string]UptimeSummary {
-	now := s.Now()
-	cached, ok := s.statusCache.get(slug)
-	if ok && now.Sub(cached.at) < s.statusCache.fresh {
-		return cached.bars
-	}
+func (s *Services) statusBars(ctx context.Context, orgID string, cfg *model.StatusPageConfig) map[string]UptimeSummary {
 	var ids []string
 	for _, row := range cfg.Components {
 		if row.MonitorID != nil {
 			ids = append(ids, *row.MonitorID)
 		}
 	}
-	if len(ids) == 0 || s.Telemetry == nil {
+	if len(ids) == 0 {
 		return map[string]UptimeSummary{}
+	}
+	out := map[string]UptimeSummary{}
+	ages := map[string]time.Time{}
+	// Steady state (#406): Postgres snapshots only — an anonymous visit
+	// must not wake ClickHouse, and a cold instance serves the last
+	// good bars instead of an empty strip.
+	if err := s.DB.AsOrg(ctx, orgID, func(tx pgx.Tx) error {
+		stored, err := repository.StatusBars(ctx, tx, orgID, ids)
+		if err != nil {
+			return err
+		}
+		for id, b := range stored {
+			out[id] = UptimeSummary{Days: b.Days, UptimePct: b.UptimePct, P95Ms: b.P95Ms}
+		}
+		if err := repository.StatusBarAges(ctx, tx, orgID, ids, ages); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		slog.WarnContext(ctx, "stored status bars unavailable", "error", err)
+		return out
+	}
+	// Idle/paused monitors: flush refresh only touches monitors it
+	// flushed, so a quiet monitor's strip would freeze day by day
+	// (audit D-audit-3). A snapshot older than the old cache's 5-minute
+	// freshness is recomputed here from Postgres alone — never from
+	// ClickHouse — and stored; failure degrades to the stored strip.
+	now := s.Now()
+	var stale []string
+	for _, id := range ids {
+		if at, ok := ages[id]; ok && now.Sub(at) >= 5*time.Minute {
+			stale = append(stale, id)
+		}
+	}
+	if len(stale) > 0 {
+		if err := s.DB.AsOrg(ctx, orgID, func(tx pgx.Tx) error {
+			return repository.RefreshStatusBars(ctx, tx, orgID, stale, now)
+		}); err != nil {
+			slog.WarnContext(ctx, "stale status bars could not be refreshed; serving stored bars", "error", err)
+		} else if err := s.DB.AsOrg(ctx, orgID, func(tx pgx.Tx) error {
+			stored, err := repository.StatusBars(ctx, tx, orgID, stale)
+			if err != nil {
+				return err
+			}
+			for id, b := range stored {
+				out[id] = UptimeSummary{Days: b.Days, UptimePct: b.UptimePct, P95Ms: b.P95Ms}
+			}
+			return nil
+		}); err != nil {
+			slog.WarnContext(ctx, "refreshed status bars could not be re-read; serving stored bars", "error", err)
+		}
+	}
+	// Seed once: a monitor with no snapshot yet (history predating
+	// #406, or saved to the page before its first flush) is fetched
+	// from api/query and stored; after that the snapshot above serves
+	// it, and its first flush refreshes it from Postgres regardless.
+	// A failed or empty seed leaves no row, so the next view retries —
+	// production api/query always answers a full strip, so in practice
+	// this is a single call per monitor. ClickHouse unreachable then
+	// just means an empty strip for that monitor, never an error.
+	var missing []string
+	for _, id := range ids {
+		if _, ok := out[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 || s.Telemetry == nil {
+		return out
 	}
 	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	bars, err := s.Telemetry.Uptime(qctx, orgID, ids, 90)
+	seed, err := s.Telemetry.Uptime(qctx, orgID, missing, repository.StatusBarsDays)
 	if err != nil {
-		slog.WarnContext(ctx, "status bars unavailable; serving the last good copy", "error", err)
-		return cached.bars
+		slog.WarnContext(ctx, "status bars unavailable; serving stored bars only", "error", err)
+		return out
 	}
-	s.statusCache.put(slug, bars, now)
-	return bars
+	if len(seed) == 0 {
+		return out
+	}
+	persist := map[string]repository.StatusBar{}
+	for id, b := range seed {
+		if len(b.Days) == 0 {
+			continue
+		}
+		out[id] = b
+		persist[id] = repository.StatusBar{Days: b.Days, UptimePct: b.UptimePct, P95Ms: b.P95Ms}
+	}
+	if err := s.DB.AsOrg(ctx, orgID, func(tx pgx.Tx) error {
+		return repository.SaveStatusBars(ctx, tx, orgID, persist, s.Now())
+	}); err != nil {
+		slog.WarnContext(ctx, "status bars could not be stored; serving them anyway", "error", err)
+	}
+	return out
 }

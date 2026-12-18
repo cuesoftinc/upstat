@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Check results stage in Postgres and load into ClickHouse in one batched insert per flush interval; history/uptime reads merge not-yet-loaded rows; SLO/rule passes read Postgres aggregates and skip ClickHouse for quiet orgs, with accepted OTLP traffic stamping per-signal ingest watermarks (#402, #404, sub-issues of #333).
+- Public status bars are written per monitor at each flush and read from Postgres, so a cold instance or unreachable ClickHouse still shows the last good bars and anonymous visits no longer wake ClickHouse (#406, sub-issue of #333).
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).
 - Dependabot updates the two Go modules together in one grouped PR, so an api/common bump no longer breaks api/query's build (#441).
 - Backend rebuilt on the system design: common, query, gateway, analytics.

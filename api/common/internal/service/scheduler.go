@@ -308,11 +308,40 @@ func (s *Services) FlushStaged(ctx context.Context) error {
 				return err
 			}
 			finalized = owned
-			return repository.RecordFlushAggregates(dctx, tx, finalized)
+			if err := repository.RecordFlushAggregates(dctx, tx, finalized); err != nil {
+				return err
+			}
+			// Last-good status bars (#406): recompute each touched
+			// monitor's strips from Postgres alone (aggregates just
+			// folded plus still-staged rows) in this same transaction,
+			// so the public page never needs ClickHouse.
+			seen, orgOf := map[string]bool{}, map[string]string{}
+			var ids2 []string
+			for _, r := range finalized {
+				if !seen[r.MonitorID] {
+					seen[r.MonitorID] = true
+					ids2 = append(ids2, r.MonitorID)
+					orgOf[r.MonitorID] = r.OrgID
+				}
+			}
+			byOrg := map[string][]string{}
+			for _, id := range ids2 {
+				byOrg[orgOf[id]] = append(byOrg[orgOf[id]], id)
+			}
+			for org, mids := range byOrg {
+				if err := repository.RefreshStatusBars(dctx, tx, org, mids, s.Now()); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		cancel()
 		if finalizeErr != nil {
-			return fmt.Errorf("deleting flushed staged results: %w", finalizeErr)
+			// Deliberate coupling (#406 D-audit-2): the delete, the
+			// aggregates and the bar snapshots commit or roll back
+			// together, so a deterministic snapshot error wedges
+			// flushing loudly instead of silently serving stale bars.
+			return fmt.Errorf("finalizing flushed staged results (delete, aggregates, status bars): %w", finalizeErr)
 		}
 		if len(finalized) != len(ids) {
 			slog.WarnContext(ctx, "staged-result lease lost before finalize; remaining rows left for current owner",
