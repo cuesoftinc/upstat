@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 TRAINING_WINDOW = timedelta(days=14)
 EVERY_SECONDS = 86400  # the periodic pass runs at most daily (S-15)
 SWEEP_BUDGET_SECONDS = 20.0
+PERIODIC_STAMP_TTL = 90 * 24 * 3600
 
 
 def _recommended_action(severity: str, anomaly_detected: bool) -> str:
@@ -122,7 +123,7 @@ class InsightGenerator:
                 # Stamp on any non-raising completion, including "no recent
                 # checks": otherwise a data-less monitor pays a history()
                 # read every pass forever. Failures above stay unstamped.
-                await self._state.put(f"inslast:{monitor['id']}", {"at": int(self._clock())})
+                await self._state.put(f"inslast:{monitor['id']}", {"at": int(self._clock())}, ttl=PERIODIC_STAMP_TTL)
                 if generated is not None:
                     done += 1
             cursor["after"] = monitor["id"]
@@ -156,6 +157,14 @@ class InsightGenerator:
             checks = out.get("checks")
             if isinstance(checks, bool) or not isinstance(checks, int):
                 raise ValueError("malformed check-counts response")
+            if checks == 0:
+                # Postgres proved this interval quiet. Refresh the stamp at
+                # the current clock so a long-quiet monitor remains gated
+                # after the ordinary state TTL instead of expiring to a
+                # fail-open history read.
+                await self._state.put(
+                    f"inslast:{monitor_id}", {"at": int(self._clock())}, ttl=PERIODIC_STAMP_TTL
+                )
             return checks > 0
 
         try:

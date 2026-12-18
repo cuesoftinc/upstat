@@ -52,7 +52,7 @@ one:
 - A write to common publishes its outbox rows before it answers.
 - Each run-checks pass ends with `POST /internal/settle` on analytics
   (`WAKE_ANALYTICS_URL`): analytics evaluates rules, SLOs and nodata timers,
-  starts the hourly insight pass when due, and answers once its lanes are
+  starts the daily-capped insight pass when due, and answers once its lanes are
   caught up. common then waits until it has handled the transitions that
   came back (incidents). Alerts never depend on background CPU.
 - query and the gateway reread their config snapshots when a lookup misses

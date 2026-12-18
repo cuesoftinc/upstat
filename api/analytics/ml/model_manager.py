@@ -54,10 +54,14 @@ async def load_model(store, prefix: str, monitor_id: str) -> tuple[object, objec
         logger.warning(f"Model store read failed for {monitor_id}: {type(e).__name__}")
         return None
     try:
-        return await asyncio.to_thread(pickle.loads, data)
+        artifacts = await asyncio.to_thread(pickle.loads, data)
     except Exception as e:
         logger.error(f"Failed to load model for {monitor_id}: {e}")
         return None
+    if not isinstance(artifacts, tuple) or len(artifacts) != 2:
+        logger.warning(f"Malformed model artifact for {monitor_id}; treating as a store miss")
+        return None
+    return artifacts
 
 
 async def train_and_persist(store, prefix: str, monitor_id: str, checks: list[dict]) -> tuple[object, object] | None:
