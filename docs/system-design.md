@@ -503,9 +503,11 @@ belongs in the gateway by the standard's definition.
 ### 6.5 Query path
 
 - `web` proxies `/api/v1/*` server-side. It routes
-  `/v1/query`, `/v1/stats`, `/v1/logs*`, `/v1/traces*`, `/v1/metrics*`, and
-  `/v1/rum*` to `api/query` (Go), and everything else to `api/common`, each
-  at its own run.app URL.
+  `/v1/query`, `/v1/stats`, `/v1/logs*`, `/v1/traces*`, `/v1/services`,
+  `/v1/metrics*`, `/v1/rum*` and `/v1/usage` to `api/query` (Go), and
+  everything else to `api/common`, each at its own run.app URL. The API
+  host (§7.1) reaches the same query roots through `api/common`, which
+  forwards them to `api/query` untouched (S-15).
 - `api/query` verifies the session token with the shared Go auth package
   and resolves membership and role from `config.members`, held in memory.
 - It parses the grammar into the **same `QueryAst v1` the web already

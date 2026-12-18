@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The API host (`api-upstat.cuesoft.io`) now serves the telemetry query reads: api/common forwards `/v1/query`, `/v1/stats`, `/v1/logs*`, `/v1/traces*`, `/v1/services`, `/v1/metrics*`, `/v1/rum*` and `/v1/usage` to api/query instead of answering 404, so sibling products can read stats from the API host with their session (#364). When `QUERY_URL` is unset or api/query is unreachable, those roots answer `502 backend_unavailable` instead.
 - A Valkey key prefix without a trailing colon now gets one in every service.
 - Analytics warns once per five minutes for a repeating Valkey failure.
 

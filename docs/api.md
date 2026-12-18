@@ -29,13 +29,13 @@ forwards the collector response unchanged, and api/common scheduler jobs return
 
 ## 1a. Service topology **[Current]**
 
-| Surface | Service | Port | Auth |
-| --- | --- | --- | --- |
-| `/v1/events` | **api/observability** (Node) | 8081 | property key + origin allowlist |
-| `/v1/stats`, `/v1/query`, `/v1/logs`, `/v1/traces`, `/v1/services`, `/v1/rum/*` | **api/query** (Go, ClickHouse reads) | 8083 | session or internal token |
-| `/v1/channels`, `/v1/rules` | **api/common** (Go, HTTP mux with h2c) | 8080 | session |
-| OTLP/gRPC + OTLP/HTTP | **api/observability** | 4317 / 8081 | ingest key |
-| `upstat.js` static | web | 3000 | n/a (public asset) |
+| Surface | Service | Port | Hostname | Auth / CORS |
+| --- | --- | --- | --- | --- |
+| `/v1/events` | **api/observability** (Node) | 8081 | `ingest.upstat.cuesoft.io` | property key + origin allowlist |
+| `/v1/stats`, `/v1/query`, `/v1/logs*`, `/v1/traces*`, `/v1/services`, `/v1/metrics*`, `/v1/rum*`, `/v1/usage` | **api/query** (Go, read-only ClickHouse), forwarded untouched by api/common at `QUERY_URL` | 8083 (query's listen port; at the API host clients reach common, which forwards) | `api-upstat.cuesoft.io` (via common) | session or internal token; caller session/bearer forwarded as-is, api/query authenticates and scopes itself; at the API host common is the sole CORS point |
+| `/v1/channels`, `/v1/rules`, `/v1/monitors/*/rules` | **api/common** (Go, HTTP mux with h2c) | 8080 | `api-upstat.cuesoft.io` | session; standard CORS |
+| OTLP/gRPC + OTLP/HTTP | **api/observability** | 4317 / 8081 | `ingest.upstat.cuesoft.io` / `otlp.ingest.upstat.cuesoft.io` | ingest key, no browser CORS |
+| `upstat.js` static | web | 3000 | `upstat.cuesoft.io/upstat.js` | n/a (public asset) |
 
 ## 2. Target surface — monitors & alerts
 

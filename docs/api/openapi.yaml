@@ -179,6 +179,7 @@ paths:
         "429": { description: rate_limited (too many queries in flight), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "500": { description: internal, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { description: timeout, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: backend_unavailable (api/query unreachable via api/common forwarding), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/query:
     post:
       tags: [query]
@@ -194,6 +195,7 @@ paths:
         "429": { description: rate_limited (too many queries in flight), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "500": { description: internal, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { description: timeout, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: backend_unavailable (api/query unreachable via api/common forwarding), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/logs:
     get:
       tags: [query]
