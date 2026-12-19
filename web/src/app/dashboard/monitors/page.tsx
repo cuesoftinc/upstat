@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from "react";
 import { AlertChannelCard } from "@/components/ui/AlertChannelCard";
 import { AlertFeedRow } from "@/components/ui/AlertFeedRow";
 import { AlertRuleCard } from "@/components/ui/AlertRuleCard";
-import { Button } from "@/components/ui/Button";
 import { RequestError } from "@/components/ui/RequestError";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { VerifyChannelModal } from "@/components/ui/VerifyChannelModal";
@@ -21,12 +20,15 @@ import { clsx } from "clsx";
 import { DeclareIncidentModal } from "../incidents/DeclareIncidentModal";
 import { RuleEditor, type RuleInput } from "./rule-editor";
 import { ReplayPanel } from "../replay-panel";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /**
  * B8 Monitors (Figma 130:2621) — rules list + notification channels +
  * triggered feed (MI-14); inline rule editor with MI-9 test replay.
  */
 export default function MonitorsPage() {
+  const perms = usePermissions();
   const router = useRouter();
   const ctrl = useAlertsController();
   const verification = useChannelVerification(ctrl);
@@ -93,12 +95,13 @@ export default function MonitorsPage() {
     <div className="flex flex-col gap-5 px-6 py-5" data-testid="monitors-page">
       <header className="flex items-center justify-between">
         <h1 className="text-[20px] font-semibold">Monitors</h1>
-        <Button
+        <GatedButton
+          denied={perms.denied("monitor.create")}
           onClick={() => router.push("/dashboard/monitors/new")}
           data-testid="new-monitor"
         >
           New monitor
-        </Button>
+        </GatedButton>
       </header>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(320px,1fr)_minmax(0,2fr)]">
@@ -240,6 +243,8 @@ export default function MonitorsPage() {
                 {(ctrl.channels.data ?? []).map((channel) => (
                   <li key={channel.id}>
                     <AlertChannelCard
+                      verifyDenied={perms.denied("channel.verify")}
+                      deleteDenied={perms.denied("channel.delete")}
                       channel={channel}
                       onVerify={
                         channel.health === "unverified"
@@ -290,7 +295,8 @@ export default function MonitorsPage() {
                     <AlertFeedRow
                       event={event}
                       onClick={
-                        event.sev === "resolved"
+                        event.sev === "resolved" ||
+                        perms.denied("incident.declare")
                           ? undefined
                           : () => setDeclareFrom(event)
                       }

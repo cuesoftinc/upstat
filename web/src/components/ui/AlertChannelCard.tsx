@@ -3,12 +3,16 @@
 import { clsx } from "clsx";
 import { Mail, Trash2, Webhook } from "lucide-react";
 import type { AlertChannel } from "@/models";
+import { DeniedHint } from "./DeniedHint";
 import { StatusPill } from "./StatusPill";
 
 export interface AlertChannelCardProps {
   channel: AlertChannel;
   onVerify?: () => void;
   onDelete?: () => void;
+  /** Why this role cannot verify or delete; disables the control. */
+  verifyDenied?: string | null;
+  deleteDenied?: string | null;
   className?: string;
 }
 
@@ -56,6 +60,8 @@ export function AlertChannelCard({
   channel,
   onVerify,
   onDelete,
+  verifyDenied,
+  deleteDenied,
   className,
 }: AlertChannelCardProps) {
   const Icon = channel.kind === "email" ? Mail : Webhook;
@@ -85,23 +91,29 @@ export function AlertChannelCard({
         )}
       </div>
       {channel.health === "unverified" && onVerify && (
-        <button
-          type="button"
-          onClick={onVerify}
-          className="mt-0.5 shrink-0 text-[12px] font-medium text-brand-text hover:text-brand-deep"
-        >
-          Verify
-        </button>
+        <DeniedHint reason={verifyDenied}>
+          <button
+            type="button"
+            onClick={onVerify}
+            disabled={Boolean(verifyDenied)}
+            className="mt-0.5 shrink-0 text-[12px] font-medium text-brand-text hover:text-brand-deep disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Verify
+          </button>
+        </DeniedHint>
       )}
       {onDelete && (
-        <button
-          type="button"
-          aria-label={`Delete channel ${channel.name ?? channel.target}`}
-          onClick={onDelete}
-          className="mt-1 shrink-0 text-text-2 transition-colors duration-[var(--duration-fast)] hover:text-crit"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
+        <DeniedHint reason={deleteDenied}>
+          <button
+            type="button"
+            aria-label={`Delete channel ${channel.name ?? channel.target}`}
+            onClick={onDelete}
+            disabled={Boolean(deleteDenied)}
+            className="mt-1 shrink-0 text-text-2 transition-colors duration-[var(--duration-fast)] hover:text-crit disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-text-2"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        </DeniedHint>
       )}
     </div>
   );

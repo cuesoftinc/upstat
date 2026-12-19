@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/Button";
 import { RequestError } from "@/components/ui/RequestError";
 import { QueryPill } from "@/components/ui/QueryPill";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -11,6 +10,8 @@ import { Toast } from "@/components/ui/Toast";
 import { useRuleController } from "@/controllers/alerts";
 import { splitQuery } from "@/controllers/explorer";
 import { ReplayPanel } from "../../replay-panel";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /**
  * B8 rule detail — the MI-9 test-replay frame (Figma 174:6022): trigger
@@ -18,6 +19,7 @@ import { ReplayPanel } from "../../replay-panel";
  * summary and edit/save affordances.
  */
 export default function RuleReplayPage() {
+  const perms = usePermissions();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { rules, rule, testResult, testing, runTest } = useRuleController(id);
@@ -171,18 +173,20 @@ export default function RuleReplayPage() {
           </p>
 
           <div className="mt-5 flex gap-2">
-            <Button
+            <GatedButton
+              denied={perms.denied("rule.edit")}
               kind="quiet"
               onClick={() => router.push(`/dashboard/monitors?rule=${rule.id}`)}
             >
               Edit thresholds
-            </Button>
-            <Button
+            </GatedButton>
+            <GatedButton
+              denied={perms.denied("rule.edit")}
               onClick={() => setToast("Rule saved")}
               data-testid="save-rule-detail"
             >
               Save rule
-            </Button>
+            </GatedButton>
           </div>
         </section>
       </div>

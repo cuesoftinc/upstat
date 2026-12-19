@@ -19,6 +19,8 @@ import {
 } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
 import { useSyntheticsController } from "@/controllers/synthetics";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 const VIEWPORT_OPTIONS = [
   { value: "1440x900", label: "1440 × 900 (desktop)" },
@@ -51,6 +53,7 @@ export function SyntheticCheckBuilder({
 }: {
   editing?: SyntheticCheck;
 }) {
+  const perms = usePermissions();
   const router = useRouter();
   const monitors = useMonitorsController();
   const synthetics = useSyntheticsController();
@@ -477,7 +480,8 @@ export function SyntheticCheckBuilder({
       )}
 
       <footer className="flex items-center gap-3">
-        <Button
+        <GatedButton
+          denied={perms.denied("synthetic.edit")}
           onClick={() => void onSave()}
           disabled={saveDisabled}
           data-testid="save-check"
@@ -487,16 +491,17 @@ export function SyntheticCheckBuilder({
             : editing
               ? "Save changes"
               : "Save check"}
-        </Button>
+        </GatedButton>
         {tab !== "http" && (
-          <Button
+          <GatedButton
+            denied={perms.denied("synthetic.run")}
             kind="quiet"
             onClick={() => void onRunOnce()}
             disabled={saveDisabled}
             data-testid="run-once"
           >
             {busy === "run" ? "Running…" : "Run once"}
-          </Button>
+          </GatedButton>
         )}
       </footer>
     </div>

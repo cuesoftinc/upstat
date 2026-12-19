@@ -1,9 +1,11 @@
 /** Org — data-model.md §5. Tier-1-minimal identity: name + IANA timezone (X-10). */
+import type { Role } from "./permissions";
 export interface Org {
   id: string;
   name: string;
   /** IANA timezone, default UTC — display bucketing only, storage stays UTC. */
   timezone: string;
+  role?: Role;
   created_at: string;
 }
 

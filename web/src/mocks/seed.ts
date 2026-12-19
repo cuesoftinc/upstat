@@ -94,6 +94,7 @@ export function buildSeed(now: number): MockDb {
   };
 
   const org: Org = {
+    role: "owner",
     id: "org_upstat",
     name: "Upstat",
     timezone: "Africa/Lagos",
@@ -1161,6 +1162,7 @@ export function buildEmptySeed(
   timezone: string,
 ): MockDb {
   const org: Org = {
+    role: "owner",
     id: nextId("org"),
     name,
     timezone: timezone || "UTC",

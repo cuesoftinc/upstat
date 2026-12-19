@@ -11,6 +11,8 @@ import type { AlertSignal, MonitorType } from "@/models";
 import { useAlertsController } from "@/controllers/alerts";
 import { useMonitorsController } from "@/controllers/monitors";
 import { RuleEditor, SIGNAL_LABELS, type RuleInput } from "../rule-editor";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 const SIGNALS: AlertSignal[] = ["uptime", "metric", "log", "trace", "slo_burn"];
 
@@ -20,6 +22,7 @@ const SIGNALS: AlertSignal[] = ["uptime", "metric", "log", "trace", "slo_burn"];
  * (the B7 coexistence contract).
  */
 export default function NewMonitorPage() {
+  const perms = usePermissions();
   const router = useRouter();
   const alerts = useAlertsController();
   const monitors = useMonitorsController();
@@ -169,13 +172,14 @@ export default function NewMonitorPage() {
               </p>
             )}
             <div className="flex gap-2">
-              <Button
+              <GatedButton
+                denied={perms.denied("monitor.create")}
                 type="submit"
                 disabled={saving || !checkName.trim() || !url.trim()}
                 data-testid="create-monitor"
               >
                 {saving ? "Creating…" : "Create monitor"}
-              </Button>
+              </GatedButton>
               <Button kind="quiet" type="button" onClick={() => router.back()}>
                 Cancel
               </Button>

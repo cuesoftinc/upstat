@@ -18,6 +18,7 @@ import { defaultWidget, substituteVars } from "@/controllers/widgets";
 import { useMediaQuery } from "@/controllers/use-media-query";
 import { useTimeRange } from "@/controllers/time-range";
 import { WidgetBody } from "./widget-body";
+import { GatedButton } from "@/components/ui/GatedButton";
 
 const ROW_H = 88;
 const GUTTER = 8;
@@ -42,6 +43,7 @@ export default function DashboardViewPage() {
   const { id } = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const ctrl = useDashboardController(id, searchParams.get("edit") === "1");
+  const { perms } = ctrl;
   const time = useTimeRange();
   const dashboard = ctrl.data;
 
@@ -171,13 +173,14 @@ export default function DashboardViewPage() {
             </span>
           )}
           {ctrl.editMode && (
-            <Button
+            <GatedButton
+              denied={perms.denied("dashboard.edit")}
               kind="quiet"
               onClick={() => setEditorTarget("new")}
               data-testid="add-widget"
             >
               + Add widget
-            </Button>
+            </GatedButton>
           )}
           {/* B2 portable JSON export (api.md §6) — downloads the definition */}
           <Button
@@ -197,13 +200,14 @@ export default function DashboardViewPage() {
           >
             Export JSON
           </Button>
-          <Button
+          <GatedButton
+            denied={perms.denied("dashboard.edit")}
             kind={ctrl.editMode ? "brand" : "quiet"}
             onClick={() => ctrl.setEditMode(!ctrl.editMode)}
             data-testid="edit-toggle"
           >
             {ctrl.editMode ? "Done" : "Edit (e)"}
-          </Button>
+          </GatedButton>
         </div>
       </header>
 
@@ -283,6 +287,7 @@ export default function DashboardViewPage() {
                 }}
               >
                 <WidgetShell
+                  editDenied={perms.denied("dashboard.edit")}
                   // titles resolve template vars like queries do ("Error
                   // rate — $service" reads as the picked service)
                   title={substituteVars(widget.title, effectiveVars)}

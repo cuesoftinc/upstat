@@ -5,6 +5,15 @@ import type { SyntheticCheck } from "@/models";
 import { SyntheticCheckBuilder } from "./SyntheticCheckBuilder";
 import UptimePage from "./page";
 
+vi.mock("@/controllers/permissions", () => ({
+  usePermissions: () => ({
+    role: "owner",
+    loading: false,
+    can: () => true,
+    denied: () => null,
+  }),
+}));
+
 const { create, update, runOnce, createMonitor, push } = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
