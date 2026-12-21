@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, type OnModuleInit } from "@nestjs/common";
 import { CONFIG, type Config } from "../config/config";
 import { StorageService } from "../storage/storage.service";
 
@@ -42,7 +42,7 @@ export interface RegistryEvent {
  * never read.
  */
 @Injectable()
-export class ConfigCacheService {
+export class ConfigCacheService implements OnModuleInit {
   private readonly logger = new Logger(ConfigCacheService.name);
   private keys = new Map<string, IngestKey>();
   private registry = new Map<string, Map<string, RegistryEvent>>();
@@ -59,6 +59,11 @@ export class ConfigCacheService {
     @Inject(CONFIG) config: Pick<Config, "configMaxAgeMs">,
   ) {
     this.maxAgeMs = config.configMaxAgeMs;
+  }
+
+  /** Startup loads both snapshots before the app listens (readiness waits on it). */
+  async onModuleInit(): Promise<void> {
+    await this.load();
   }
 
   async load(): Promise<void> {

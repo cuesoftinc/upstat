@@ -358,7 +358,7 @@ the Kafka key above. Subscriptions:
 | --- | --- | --- | --- |
 | `upstat-analytics-requests` | `upstat-requests` | `synthetics.result`, `alerting.verify_requested`, `config.changed` | by key (monitor or channel id) |
 | `upstat-analytics-results` | `upstat-results` | `monitor.transition` | by monitor id |
-| `upstat-common-results` | `upstat-results` | the four results common persists, plus `monitor.transition` | none (common moves a monitor forward by `seq`) |
+| `upstat-common-results` | `upstat-results` | all five results types (no filter) | by key, as on Kafka (incident, rule, SLO and channel-failure updates depend on it) |
 
 A push handler runs the same per-message routine as the Kafka consumer and
 answers 2xx wherever Kafka would commit the offset (handled, recorded as
