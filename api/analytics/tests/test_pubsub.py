@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 import app.main as main_module
 import bus
+import bus.pubsub as pubsub
 from app.config import Settings, get_settings
 from bus import envelope
 from bus.kafka import Dispatcher
@@ -184,19 +185,29 @@ def test_the_lane_comes_from_the_subscription_then_the_type():
 # --- the publisher ----------------------------------------------------------------------------------------------------
 
 
+class PublishFuture(Future):
+    """As the client's own futures: a publish in flight cannot be cancelled."""
+
+    def cancel(self):
+        return False
+
+
 class FakeClient:
-    def __init__(self, error=None, paused=True):
-        self.published, self.resumed, self.error, self.paused = [], [], error, paused
+    """publish() returns a Future the test settles: at once (result or error), or left pending with `hold`."""
+
+    def __init__(self, error=None, paused=True, hold=False):
+        self.published, self.resumed, self.error, self.paused, self.hold, self.futures = [], [], error, paused, hold, []
 
     def topic_path(self, project, topic):
         return f"projects/{project}/topics/{topic}"
 
-    def publish(self, path, body, ordering_key="", **attributes):
-        self.published.append((path, json.loads(body), ordering_key, attributes))
-        future = Future()
-        if self.error:
+    def publish(self, path, body, ordering_key="", retry=None, timeout=None, **attributes):
+        self.published.append((path, json.loads(body), ordering_key, attributes, retry, timeout))
+        future = PublishFuture()
+        self.futures.append(future)
+        if self.error and not self.hold:
             future.set_exception(self.error)
-        else:
+        elif not self.hold:
             future.set_result("1")
         return future
 
@@ -206,17 +217,37 @@ class FakeClient:
             raise RuntimeError("Ordering key is not paused.")
 
 
+async def resumed(client, count=1):
+    """The resume runs on its own thread; wait for it."""
+    for _ in range(200):
+        if len(client.resumed) >= count:
+            break
+        await asyncio.sleep(0.01)
+    return client.resumed
+
+
 async def test_a_publish_carries_the_attributes_the_ordering_key_and_waits_for_the_result(contract):
     client = FakeClient()
     pub = Publisher(settings(), contract, MemoryStore(), client)
     data = example("monitor.transition")["data"]
     await pub.send(bus.TRANSITION, data["monitor_id"], data, "req-1")
-    [(path, message, key, attributes)] = client.published
+    [(path, message, key, attributes, _, _)] = client.published
     assert path == "projects/p/topics/upstat-results" and key == data["monitor_id"]
     assert attributes == {"type": bus.TRANSITION, "schema_version": "1.0", "request_id": "req-1"}
     assert message["type"] == bus.TRANSITION and message["request_id"] == "req-1" and "data_ref" in message
     await pub.send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
     assert client.published[1][0] == "projects/p/topics/upstat-requests" and "request_id" not in client.published[1][3]
+    assert client.resumed == []
+
+
+async def test_a_publish_is_bounded_not_retried_forever(contract, monkeypatch):
+    client = FakeClient(hold=True)
+    pub = Publisher(settings(), contract, MemoryStore(), client)
+    monkeypatch.setattr(pubsub, "PUBLISH_WAIT_SECONDS", 0.05)
+    with pytest.raises(TimeoutError):
+        await pub.send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+    [(*_, retry, timeout)] = client.published
+    assert retry._timeout == pubsub.PUBLISH_BUDGET_SECONDS <= 30 and timeout == pubsub.PUBLISH_RPC_TIMEOUT_SECONDS
 
 
 @pytest.mark.parametrize("paused", [True, False])
@@ -225,7 +256,21 @@ async def test_a_failed_ordered_publish_resumes_its_key_and_raises(contract, pau
     pub = Publisher(settings(), contract, MemoryStore(), client)
     with pytest.raises(ConnectionError):
         await pub.send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
-    assert client.resumed == [("projects/p/topics/upstat-requests", "monitors")]
+    assert await resumed(client) == [("projects/p/topics/upstat-requests", "monitors")]
+
+
+async def test_a_key_is_resumed_even_when_the_caller_was_cancelled_before_the_publish_failed(contract):
+    client = FakeClient(hold=True)
+    pub = Publisher(settings(), contract, MemoryStore(), client)
+    task = asyncio.create_task(pub.send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"]))
+    while not client.futures:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert client.resumed == []
+    client.futures[0].set_exception(ConnectionError("unavailable"))  # the publish fails after nobody is waiting
+    assert await resumed(client) == [("projects/p/topics/upstat-requests", "monitors")]
 
 
 @pytest.mark.skipif(not os.environ.get("PUBSUB_EMULATOR_HOST"), reason="needs the Pub/Sub emulator (PUBSUB_EMULATOR_HOST)")

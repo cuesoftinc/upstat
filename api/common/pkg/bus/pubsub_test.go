@@ -165,3 +165,51 @@ func TestPubSubWriteFailureLeavesRowsUnpublished(t *testing.T) {
 		t.Fatalf("second write = %v; want a topic error again, not a stuck key", err)
 	}
 }
+
+type lateResult struct {
+	settle chan struct{}
+	err    error
+}
+
+func (r lateResult) Get(ctx context.Context) (string, error) {
+	select {
+	case <-r.settle:
+		return "", r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// A publish whose caller gave up can still fail afterwards: the key is
+// resumed when the result settles, not when the caller stops waiting.
+func TestOrderingKeyResumesWhenALateResultFails(t *testing.T) {
+	resumed := make(chan string, 1)
+	res := lateResult{settle: make(chan struct{}), err: errors.New("unavailable")}
+	go resumeOnFailure(res, "monitor-1", func(k string) { resumed <- k })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := res.Get(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller's Get = %v; want its own context error", err)
+	}
+	select {
+	case k := <-resumed:
+		t.Fatalf("key %q resumed before the publish settled", k)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(res.settle)
+	select {
+	case k := <-resumed:
+		if k != "monitor-1" {
+			t.Fatalf("resumed %q", k)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("key not resumed after the publish failed")
+	}
+}
+
+func TestOrderingKeyIsLeftAloneWhenTheResultSucceeds(t *testing.T) {
+	res := lateResult{settle: make(chan struct{})}
+	close(res.settle)
+	resumeOnFailure(res, "monitor-1", func(string) { t.Fatal("resumed a key whose publish succeeded") })
+}

@@ -232,3 +232,44 @@ func TestRevokedAccessEndsWithinTheMaxAge(t *testing.T) {
 		t.Fatalf("past the max age a revoked member must lose access, got %d", code)
 	}
 }
+
+// An instance that only serves internal calls has no config event to reload
+// its monitor list, so a call past the max age rereads the snapshot: a monitor
+// created since startup must resolve in a check: term.
+func TestInternalCallRefreshesStaleMonitorList(t *testing.T) {
+	ctx := context.Background()
+	blobs := store.NewMemory("p")
+	clock := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	write := func(items []snapshot.Monitor, at time.Time) {
+		if _, err := snapshot.Write(ctx, blobs, snapshot.KindMonitors, items, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(nil, clock)
+	access := snapshot.NewAccess(blobs)
+	access.SetClock(func() time.Time { return clock })
+	if err := access.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	api := New(&telemetry.Service{CH: noRows{}, Now: func() time.Time { return clock }}, access, Internal{Token: "internal-secret"})
+	api.AccessMaxAge = 30 * time.Second
+	mux := http.NewServeMux()
+	api.Register(mux)
+	call := func() {
+		req := httptest.NewRequest(http.MethodGet, "/internal/v1/has-data?org_id=o1", nil)
+		req.Header.Set("X-Internal-Token", "internal-secret")
+		mux.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	write([]snapshot.Monitor{{ID: "m1", OrgID: "o1", Name: "Homepage"}}, clock.Add(time.Second))
+	clock = clock.Add(10 * time.Second)
+	call()
+	if access.Monitors("o1")["Homepage"] != "" {
+		t.Fatal("snapshot reread inside the max age")
+	}
+	clock = clock.Add(30 * time.Second)
+	call()
+	if access.Monitors("o1")["Homepage"] != "m1" {
+		t.Fatalf("monitors = %v; want the new monitor after the max age", access.Monitors("o1"))
+	}
+}

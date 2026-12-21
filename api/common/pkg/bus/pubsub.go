@@ -57,16 +57,16 @@ func NewPubSubProducer(ctx context.Context, cfg PubSubConfig, contract *Contract
 }
 
 // Write publishes every message and returns once each is acknowledged, so
-// the outbox marks a row published only after Pub/Sub has it. After a failed
-// publish on an ordering key the key is resumed, or it would refuse every
-// later message; the whole batch is then sent again by the next pass, and
-// the consumers are idempotent.
+// the outbox marks a row published only after Pub/Sub has it; any failed
+// result (or the caller's context ending first) is an error, the whole batch
+// is sent again by the next pass, and the consumers are idempotent.
+//
+// A failed publish on an ordering key pauses the key until ResumePublish.
+// Resuming is tied to the publish result itself (resumeOnFailure), not to
+// this call: if ctx ends before the result arrives, the result can still
+// fail later, and the key must not stay paused for every later message.
 func (w *pubsubWriter) Write(ctx context.Context, msgs ...Message) error {
-	type pending struct {
-		lane, key string
-		res       *pubsub.PublishResult
-	}
-	results := make([]pending, 0, len(msgs))
+	results := make([]*pubsub.PublishResult, 0, len(msgs))
 	for _, m := range msgs {
 		pub, ok := w.pubs[m.Topic]
 		if !ok {
@@ -76,22 +76,32 @@ func (w *pubsubWriter) Write(ctx context.Context, msgs ...Message) error {
 		if m.RequestID != "" {
 			attrs["request_id"] = m.RequestID
 		}
-		results = append(results, pending{m.Topic, m.Key, pub.Publish(ctx, &pubsub.Message{Data: m.Value, Attributes: attrs, OrderingKey: m.Key})})
+		res := pub.Publish(ctx, &pubsub.Message{Data: m.Value, Attributes: attrs, OrderingKey: m.Key})
+		if m.Key != "" {
+			go resumeOnFailure(res, m.Key, pub.ResumePublish)
+		}
+		results = append(results, res)
 	}
 	var errs []error
-	resume := map[[2]string]bool{}
-	for _, p := range results {
-		if _, err := p.res.Get(ctx); err != nil {
+	for _, res := range results {
+		if _, err := res.Get(ctx); err != nil {
 			errs = append(errs, err)
-			if p.key != "" {
-				resume[[2]string{p.lane, p.key}] = true
-			}
 		}
 	}
-	for k := range resume {
-		w.pubs[k[0]].ResumePublish(k[1])
-	}
 	return errors.Join(errs...)
+}
+
+// publishResult is the slice of *pubsub.PublishResult resumeOnFailure needs.
+type publishResult interface {
+	Get(ctx context.Context) (string, error)
+}
+
+// resumeOnFailure waits for the publish to settle, however long it takes and
+// whatever became of the caller, and resumes the ordering key if it failed.
+func resumeOnFailure(res publishResult, key string, resume func(orderingKey string)) {
+	if _, err := res.Get(context.Background()); err != nil {
+		resume(key)
+	}
 }
 
 func (w *pubsubWriter) Close() error {

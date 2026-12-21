@@ -16,12 +16,14 @@ a 5xx, so Pub/Sub redelivers it and, after its attempt limit, dead-letters it.
 import asyncio
 import base64
 import binascii
-import contextlib
 import json
 import logging
+import threading
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
+from google.api_core import exceptions as gax
+from google.api_core import retry as retries
 
 import bus
 from app.config import Settings
@@ -32,6 +34,14 @@ from jobs import reject_caller, verify_google_token
 from storage import ObjectStore
 
 log = logging.getLogger(__name__)
+
+# With message ordering on, the client retries a publish for ~136 years unless told otherwise. This service runs one request
+# at a time, so a publish that cannot land must fail inside the push ack deadline instead of holding that slot; Pub/Sub then
+# redelivers the message. PUBLISH_BUDGET_SECONDS bounds the retries, the wait adds a little for the last attempt.
+PUBLISH_BUDGET_SECONDS = 30.0
+PUBLISH_RPC_TIMEOUT_SECONDS = 10.0
+PUBLISH_WAIT_SECONDS = PUBLISH_BUDGET_SECONDS + 5.0
+RETRYABLE = (gax.Aborted, gax.Cancelled, gax.DeadlineExceeded, gax.InternalServerError, gax.ResourceExhausted, gax.ServiceUnavailable, gax.Unknown)
 
 
 class Publisher:
@@ -44,6 +54,8 @@ class Publisher:
         self._client = client
         self._topic_names = {bus.TOPIC_REQUESTS: settings.pubsub_topic_requests, bus.TOPIC_RESULTS: settings.pubsub_topic_results}
         self._paths: dict[str, str] = {}
+        self._retry = retries.Retry(predicate=retries.if_exception_type(*RETRYABLE), initial=0.1, maximum=5.0, multiplier=4,
+                                    timeout=PUBLISH_BUDGET_SECONDS)
 
     async def start(self) -> None:
         if self._client is None:
@@ -71,14 +83,24 @@ class Publisher:
         if request_id:
             attributes["request_id"] = request_id
         body = json.dumps(message, separators=(",", ":")).encode()
+        future = self._client.publish(path, body, ordering_key=key, retry=self._retry, timeout=PUBLISH_RPC_TIMEOUT_SECONDS, **attributes)
+        # Recovery hangs on the future, not on this coroutine: if the caller is cancelled while the publish is in flight, a
+        # later failure must still un-pause the key.
+        future.add_done_callback(lambda done: self._recover(done, path, key))
+        await asyncio.wait_for(asyncio.wrap_future(future), PUBLISH_WAIT_SECONDS)
+
+    def _recover(self, future, path: str, key: str) -> None:
+        """A failed ordered publish pauses its key, and every later message for the key fails until it is resumed."""
+        if future.cancelled() or future.exception() is None:
+            return
+        # Off the publisher's own thread: resume_publish takes its locks.
+        threading.Thread(target=self._resume, args=(path, key), daemon=True, name="pubsub-resume").start()
+
+    def _resume(self, path: str, key: str) -> None:
         try:
-            await asyncio.wrap_future(self._client.publish(path, body, ordering_key=key, **attributes))
-        except Exception:
-            # A failed ordered publish pauses its key; without this every later message for the key fails too.
-            # (Not paused, or never seen, is a RuntimeError or ValueError: nothing to resume.)
-            with contextlib.suppress(RuntimeError, ValueError):
-                self._client.resume_publish(path, key)
-            raise
+            self._client.resume_publish(path, key)
+        except (RuntimeError, ValueError):
+            pass  # not paused (another failed message already resumed it), never seen, or the client is stopped
 
 
 def lane_topic(subscription: object, value: object) -> str | None:
