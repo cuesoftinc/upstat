@@ -946,8 +946,8 @@ func outboxHonoursContract(t *testing.T, db *repository.DB) {
 	}
 	var rows []row
 	if err := db.AsSystem(context.Background(), func(tx pgx.Tx) error {
-		// config.changed is rewritten at send time, and a parked row was rejected on purpose.
-		rs, err := tx.Query(context.Background(), `SELECT event, payload FROM outbox WHERE event <> $1 AND failed_at IS NULL`, bus.EventConfigChanged)
+		// config.changed is rewritten at send time; parked rows count, since parking is the failure.
+		rs, err := tx.Query(context.Background(), `SELECT event, payload FROM outbox WHERE event <> $1`, bus.EventConfigChanged)
 		if err != nil {
 			return err
 		}
