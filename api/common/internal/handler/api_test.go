@@ -23,8 +23,11 @@ func TestMalformedIDsAreNotFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The service is nil: a malformed id must be answered before any lookup.
+	// Served through JSONFallback, as cmd/server wires it, so the handlers see
+	// the path values the production stack gives them.
 	mux := http.NewServeMux()
 	(&API{}).Register(mux)
+	app := httpx.JSONFallback(mux)
 	for _, path := range []string{
 		"/v1/monitors/not-a-uuid", "/v1/incidents/1/timeline", "/v1/synthetics/x/runs/y",
 		"/v1/monitors/00000000-0000-0000-0000-00000000000g",
@@ -32,7 +35,7 @@ func TestMalformedIDsAreNotFound(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		app.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s: status %d, want 404", path, rec.Code)
 		}
