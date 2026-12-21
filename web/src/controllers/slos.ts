@@ -50,14 +50,21 @@ export class BurnRuleError extends Error {
   }
 }
 
-/** True when the SLO already has a burn-rate rule (created here or earlier). */
-export function hasBurnRules(
+/** Labels (from SRE_BURN_WINDOWS) of the burn-rate windows that already exist
+ *  for this SLO. A rule counts for a window when it is an slo_burn rule on
+ *  this SLO's id with the same thresholds.window. */
+export function burnWindowsOf(
   slo: Slo,
-  rules: Pick<AlertRule, "signal" | "query_string">[],
-): boolean {
-  return rules.some(
-    (r) => r.signal === "slo_burn" && r.query_string === slo.id,
-  );
+  rules: Pick<AlertRule, "signal" | "query_string" | "thresholds">[],
+): string[] {
+  return SRE_BURN_WINDOWS.filter((w) =>
+    rules.some(
+      (r) =>
+        r.signal === "slo_burn" &&
+        r.query_string === slo.id &&
+        r.thresholds?.window === w.window,
+    ),
+  ).map((w) => w.label);
 }
 
 /**

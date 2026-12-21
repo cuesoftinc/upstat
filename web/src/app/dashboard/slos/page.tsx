@@ -10,8 +10,7 @@ import type { SliSource } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
 import {
   BurnRuleError,
-  createBurnRules as runBurnRules,
-  hasBurnRules,
+  burnWindowsOf,
   useSlosController,
 } from "@/controllers/slos";
 import type { Slo } from "@/models";
@@ -29,6 +28,7 @@ export default function SlosPage() {
     error: loadError,
     reload,
     create,
+    createBurnRules,
     rules: burnRuleList,
   } = useSlosController();
   const [burn, setBurn] = useState<
@@ -42,17 +42,27 @@ export default function SlosPage() {
   const [error, setError] = useState<string | null>(null);
   const [defineOpen, setDefineOpen] = useState(true);
 
+  /** Burn windows that exist for an SLO: from the loaded rules (survives a
+   *  reload) plus any created by this page session. */
+  const existingWindows = (slo: Slo) => [
+    ...new Set([
+      ...burnWindowsOf(slo, burnRuleList.data ?? []),
+      ...(burn[slo.id]?.created ?? []),
+    ]),
+  ];
+  const rulesReady = burnRuleList.data !== null && !burnRuleList.loading;
+
   /** Creates the burn-rate pair for one SLO. Blocks re-entry while running,
    *  and a retry after a partial failure creates only the missing window. */
   const makeBurnRules = async (slo: Slo) => {
-    const prior = burn[slo.id]?.created ?? [];
-    if (burn[slo.id]?.busy) return;
+    if (burn[slo.id]?.busy || !rulesReady) return;
+    const prior = existingWindows(slo);
     setBurn((b) => ({
       ...b,
       [slo.id]: { busy: true, created: prior, message: null },
     }));
     try {
-      const created = await runBurnRules(slo, undefined, prior);
+      const created = await createBurnRules(slo, undefined, prior);
       setBurn((b) => ({
         ...b,
         [slo.id]: { busy: false, created, message: null },
@@ -159,12 +169,14 @@ export default function SlosPage() {
             <li key={slo.id} className="min-w-0">
               <SLOCard
                 slo={slo}
-                burnRulesBusy={burn[slo.id]?.busy ?? false}
-                burnRulesDone={
-                  (burn[slo.id]?.created.length ?? 0) >= 2 ||
-                  hasBurnRules(slo, burnRuleList.data ?? [])
+                burnRulesBusy={(burn[slo.id]?.busy ?? false) || !rulesReady}
+                burnRulesDone={existingWindows(slo).length >= 2}
+                burnRulesMessage={
+                  burn[slo.id]?.message ??
+                  (burnRuleList.error
+                    ? "Could not check existing burn-rate monitors. Reload the page to try again."
+                    : null)
                 }
-                burnRulesMessage={burn[slo.id]?.message ?? null}
                 onCreateBurnRules={(s) => void makeBurnRules(s)}
               />
             </li>

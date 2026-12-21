@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Slo } from "@/models";
+import type { AlertSignal, Slo } from "@/models";
 import {
   BurnRuleError,
   burnRuleInputs,
+  burnWindowsOf,
   createBurnRules,
-  hasBurnRules,
 } from "./slos";
 
 const slo: Slo = {
@@ -63,15 +63,42 @@ describe("#386 SLO card burn-rate monitors (SRE defaults)", () => {
     expect(created).toEqual(["fast burn", "slow burn"]);
   });
 
-  it("recognises an SLO that already has a burn rule", () => {
+  it("reads which burn windows exist from the loaded rules", () => {
+    const rule = (
+      signal: AlertSignal,
+      query_string: string,
+      window: string,
+    ) => ({
+      signal,
+      query_string,
+      thresholds: { warn: null, crit: 1, window },
+    });
+    expect(burnWindowsOf(slo, [])).toEqual([]);
+    expect(burnWindowsOf(slo, [rule("slo_burn", "slo_1", "2h")])).toEqual([
+      "fast burn",
+    ]);
     expect(
-      hasBurnRules(slo, [{ signal: "slo_burn", query_string: "slo_1" }]),
-    ).toBe(true);
-    expect(
-      hasBurnRules(slo, [{ signal: "metric", query_string: "slo_1" }]),
-    ).toBe(false);
-    expect(
-      hasBurnRules(slo, [{ signal: "slo_burn", query_string: "slo_2" }]),
-    ).toBe(false);
+      burnWindowsOf(slo, [
+        rule("slo_burn", "slo_1", "2h"),
+        rule("slo_burn", "slo_1", "24h"),
+      ]),
+    ).toEqual(["fast burn", "slow burn"]);
+    expect(burnWindowsOf(slo, [rule("metric", "slo_1", "2h")])).toEqual([]);
+    expect(burnWindowsOf(slo, [rule("slo_burn", "slo_2", "2h")])).toEqual([]);
+  });
+
+  it("a retry after a page reload creates only the window missing from the loaded rules", async () => {
+    const create = vi.fn().mockResolvedValue({});
+    const existing = burnWindowsOf(slo, [
+      {
+        signal: "slo_burn",
+        query_string: "slo_1",
+        thresholds: { warn: null, crit: 14.4, window: "2h" },
+      },
+    ]);
+    const created = await createBurnRules(slo, create, existing);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].thresholds.window).toBe("24h");
+    expect(created).toEqual(["fast burn", "slow burn"]);
   });
 });
