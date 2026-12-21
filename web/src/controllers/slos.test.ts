@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Slo } from "@/models";
-import { burnRuleInputs, createBurnRules } from "./slos";
+import {
+  BurnRuleError,
+  burnRuleInputs,
+  createBurnRules,
+  hasBurnRules,
+} from "./slos";
 
 const slo: Slo = {
   id: "slo_1",
@@ -36,5 +41,37 @@ describe("#386 SLO card burn-rate monitors (SRE defaults)", () => {
       "2h",
       "24h",
     ]);
+  });
+
+  it("reports which window failed and what was created, when the second rule fails", async () => {
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("quota reached"));
+    const err = await createBurnRules(slo, create).catch((e) => e);
+    expect(err).toBeInstanceOf(BurnRuleError);
+    expect(err.failed).toBe("slow burn");
+    expect(err.created).toEqual(["fast burn"]);
+    expect(err.message).toBe("quota reached");
+  });
+
+  it("on retry creates only the window that is still missing", async () => {
+    const create = vi.fn().mockResolvedValue({});
+    const created = await createBurnRules(slo, create, ["fast burn"]);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].thresholds.window).toBe("24h");
+    expect(created).toEqual(["fast burn", "slow burn"]);
+  });
+
+  it("recognises an SLO that already has a burn rule", () => {
+    expect(
+      hasBurnRules(slo, [{ signal: "slo_burn", query_string: "slo_1" }]),
+    ).toBe(true);
+    expect(
+      hasBurnRules(slo, [{ signal: "metric", query_string: "slo_1" }]),
+    ).toBe(false);
+    expect(
+      hasBurnRules(slo, [{ signal: "slo_burn", query_string: "slo_2" }]),
+    ).toBe(false);
   });
 });

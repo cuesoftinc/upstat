@@ -8,7 +8,13 @@ import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import type { SliSource } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
-import { useSlosController } from "@/controllers/slos";
+import {
+  BurnRuleError,
+  createBurnRules as runBurnRules,
+  hasBurnRules,
+  useSlosController,
+} from "@/controllers/slos";
+import type { Slo } from "@/models";
 
 const WINDOWS = ["30d", "7d", "90d"];
 
@@ -23,8 +29,11 @@ export default function SlosPage() {
     error: loadError,
     reload,
     create,
-    createBurnRules,
+    rules: burnRuleList,
   } = useSlosController();
+  const [burn, setBurn] = useState<
+    Record<string, { busy: boolean; created: string[]; message: string | null }>
+  >({});
   const monitors = useMonitorsController();
   const [source, setSource] = useState<string | null>(null);
   const [target, setTarget] = useState("99.9");
@@ -32,6 +41,44 @@ export default function SlosPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [defineOpen, setDefineOpen] = useState(true);
+
+  /** Creates the burn-rate pair for one SLO. Blocks re-entry while running,
+   *  and a retry after a partial failure creates only the missing window. */
+  const makeBurnRules = async (slo: Slo) => {
+    const prior = burn[slo.id]?.created ?? [];
+    if (burn[slo.id]?.busy) return;
+    setBurn((b) => ({
+      ...b,
+      [slo.id]: { busy: true, created: prior, message: null },
+    }));
+    try {
+      const created = await runBurnRules(slo, undefined, prior);
+      setBurn((b) => ({
+        ...b,
+        [slo.id]: { busy: false, created, message: null },
+      }));
+    } catch (err) {
+      const created = err instanceof BurnRuleError ? err.created : prior;
+      const reason = err instanceof Error ? err.message : "unknown error";
+      const failed =
+        err instanceof BurnRuleError
+          ? `${err.failed} monitor`
+          : "burn-rate monitors";
+      const note = created.length
+        ? `The ${created.join(" and ")} monitor was created; retry creates only the missing one.`
+        : "Nothing was created.";
+      setBurn((b) => ({
+        ...b,
+        [slo.id]: {
+          busy: false,
+          created,
+          message: `Could not create the ${failed} (${reason}). ${note}`,
+        },
+      }));
+    } finally {
+      void burnRuleList.reload();
+    }
+  };
 
   const sourceOptions = [
     ...(monitors.data ?? [])
@@ -112,11 +159,13 @@ export default function SlosPage() {
             <li key={slo.id} className="min-w-0">
               <SLOCard
                 slo={slo}
-                onCreateBurnRules={(s) =>
-                  void createBurnRules(s).catch(() =>
-                    setError("Could not create the burn-rate monitors."),
-                  )
+                burnRulesBusy={burn[slo.id]?.busy ?? false}
+                burnRulesDone={
+                  (burn[slo.id]?.created.length ?? 0) >= 2 ||
+                  hasBurnRules(slo, burnRuleList.data ?? [])
                 }
+                burnRulesMessage={burn[slo.id]?.message ?? null}
+                onCreateBurnRules={(s) => void makeBurnRules(s)}
               />
             </li>
           ))}

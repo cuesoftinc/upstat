@@ -34,19 +34,61 @@ export function burnRuleInputs(slo: Slo): BurnRuleInput[] {
   }));
 }
 
-/** Creates the fast and slow burn rules for an SLO, one after the other. */
+/** A burn rule that failed to create. `created` lists the windows (labels
+ *  from SRE_BURN_WINDOWS) that were made before it, so a retry can skip them. */
+export class BurnRuleError extends Error {
+  constructor(
+    readonly failed: string,
+    readonly created: string[],
+    cause: unknown,
+  ) {
+    super(
+      cause instanceof Error ? cause.message : `Could not create ${failed}`,
+      { cause },
+    );
+    this.name = "BurnRuleError";
+  }
+}
+
+/** True when the SLO already has a burn-rate rule (created here or earlier). */
+export function hasBurnRules(
+  slo: Slo,
+  rules: Pick<AlertRule, "signal" | "query_string">[],
+): boolean {
+  return rules.some(
+    (r) => r.signal === "slo_burn" && r.query_string === slo.id,
+  );
+}
+
+/**
+ * Creates the fast and slow burn rules for an SLO, one after the other.
+ * Windows listed in `alreadyCreated` are skipped, so a retry after a partial
+ * failure does not create a duplicate. Returns the labels created in total.
+ * On failure it throws a BurnRuleError naming the window that failed.
+ */
 export async function createBurnRules(
   slo: Slo,
   create: (input: BurnRuleInput) => Promise<unknown> = alertsRepo.createRule,
-): Promise<void> {
-  for (const input of burnRuleInputs(slo)) {
-    await create(input);
+  alreadyCreated: readonly string[] = [],
+): Promise<string[]> {
+  const created = [...alreadyCreated];
+  const inputs = burnRuleInputs(slo);
+  for (const [i, w] of SRE_BURN_WINDOWS.entries()) {
+    if (created.includes(w.label)) continue;
+    try {
+      await create(inputs[i]);
+    } catch (err) {
+      throw new BurnRuleError(w.label, created, err);
+    }
+    created.push(w.label);
   }
+  return created;
 }
 
 /** SLOs controller (pages.md B10, MI-15). */
 export function useSlosController() {
   const state = useRequest(() => slosRepo.list(), []);
+  const rules = useRequest(() => alertsRepo.rules(), []);
 
   const create = useCallback(
     async (
@@ -74,5 +116,5 @@ export function useSlosController() {
     [state],
   );
 
-  return { ...state, create, remove, createBurnRules };
+  return { ...state, create, remove, createBurnRules, rules };
 }
