@@ -154,6 +154,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
+	t.Cleanup(func() { outboxHonoursContract(t, db) }) // runs before db.Close
 	if err := migrations.Apply(ctx, db.Pool); err != nil {
 		t.Fatal(err)
 	}
@@ -928,4 +929,44 @@ func TestPublicStatusPage(t *testing.T) {
 
 func authUser(email string) auth.User {
 	return auth.User{Email: email, Name: strings.Split(email, "@")[0]}
+}
+
+// outboxHonoursContract checks every row a test left in the outbox against the
+// event contract, as the publisher will before sending it: a payload field the
+// schema doesn't know would otherwise park the row in production (#530's code).
+func outboxHonoursContract(t *testing.T, db *repository.DB) {
+	t.Helper()
+	contract, err := bus.LoadContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		event   string
+		payload []byte
+	}
+	var rows []row
+	if err := db.AsSystem(context.Background(), func(tx pgx.Tx) error {
+		// config.changed is rewritten at send time; parked rows count, since parking is the failure.
+		rs, err := tx.Query(context.Background(), `SELECT event, payload FROM outbox WHERE event <> $1`, bus.EventConfigChanged)
+		if err != nil {
+			return err
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var r row
+			if err := rs.Scan(&r.event, &r.payload); err != nil {
+				return err
+			}
+			rows = append(rows, r)
+		}
+		return rs.Err()
+	}); err != nil {
+		t.Errorf("read outbox: %v", err)
+		return
+	}
+	for _, r := range rows {
+		if err := contract.Validate(r.event, r.payload); err != nil {
+			t.Errorf("outbox %s violates the contract: %v", r.event, err)
+		}
+	}
 }
