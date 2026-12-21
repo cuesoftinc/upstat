@@ -1,6 +1,9 @@
 """A message can overtake the config.changed that announces its subject (different ordering keys): a miss reloads the snapshot."""
 
+import asyncio
 import json
+
+import pytest
 
 import bus
 from config_cache import RELOAD_GAP_SECONDS, REMEMBERED_MISSES, ConfigCache
@@ -73,3 +76,43 @@ async def test_a_verify_request_that_beats_its_config_changed_is_not_lost(publis
     sender = FakeSender()
     await Notifier(cache, state, published, sender, "", clock).on_verify({"channel_id": CH, "org_id": ORG, "requested_at": "2026-10-28T12:00:00Z"}, "r1")
     assert [s["event"] for s in sender.sent] == ["channel.verify"] and published.of(bus.DELIVERY)[0]["state"] == "delivered"
+
+
+class SlowStore(CountingStore):
+    """get() waits for release() once armed."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+    async def get(self, key):
+        await self.gate.wait()
+        return await super().get(key)
+
+
+async def test_overlapping_lookups_share_one_reload():
+    store = SlowStore()
+    cache = ConfigCache(store, "upstat/test", clock=Clock(100.0))
+    await snapshot(store, "channels", [{"id": "c1"}, {"id": "c2"}], 1)
+    store.reads, _ = 0, store.gate.clear()
+    first, second = asyncio.create_task(cache.find("channels", "c1")), asyncio.create_task(cache.find("channels", "c2"))
+    await asyncio.sleep(0.01)
+    store.gate.set()
+    assert await first == {"id": "c1"} and await second == {"id": "c2"} and store.reads == 1
+
+
+async def test_a_cancelled_lookup_leaves_no_stamp_so_a_redelivery_reads_again():
+    store = SlowStore()
+    cache = ConfigCache(store, "upstat/test", clock=Clock(100.0))
+    store.gate.clear()
+    lookup = asyncio.create_task(cache.find("channels", "c1"))
+    await asyncio.sleep(0.01)
+    lookup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await lookup
+    store.gate.set()
+    await asyncio.sleep(0.01)  # the reload the cancelled caller started finishes on its own
+    await snapshot(store, "channels", [{"id": "c1"}], 1)
+    reads = store.reads
+    assert await cache.find("channels", "c1") == {"id": "c1"} and store.reads == reads + 1

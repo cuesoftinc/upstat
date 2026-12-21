@@ -245,7 +245,8 @@ async def test_a_publish_carries_the_attributes_the_ordering_key_and_waits_for_t
 @pytest.fixture
 def quick(monkeypatch):
     monkeypatch.setattr(pubsub, "PUBLISH_BACKOFF_SECONDS", 0.0)
-    monkeypatch.setattr(pubsub, "PUBLISH_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(pubsub, "PUBLISH_RPC_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(pubsub, "PUBLISH_SETTLE_GRACE_SECONDS", 0.03)
 
 
 async def test_a_publish_asks_the_client_for_no_retry_of_its_own(contract):
@@ -256,19 +257,38 @@ async def test_a_publish_asks_the_client_for_no_retry_of_its_own(contract):
     assert retry is None and timeout == pubsub.PUBLISH_RPC_TIMEOUT_SECONDS
 
 
-async def test_a_publish_that_never_lands_gives_up_after_its_attempts(contract, quick):
-    client = FakeClient(hold=True)
-    with pytest.raises(TimeoutError):
-        await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
-    assert len(client.published) == pubsub.PUBLISH_ATTEMPTS
-
-
-async def test_a_publish_gives_up_within_its_budget(contract, quick, monkeypatch):
-    monkeypatch.setattr(pubsub, "PUBLISH_BUDGET_SECONDS", 0.0)
+async def test_a_publish_that_has_not_settled_is_not_published_again(contract, quick):
+    """It may still land: a second publish would duplicate it, and send() must raise rather than ack on a late success."""
     client = FakeClient(hold=True)
     with pytest.raises(TimeoutError):
         await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
     assert len(client.published) == 1
+
+
+async def test_an_attempt_is_awaited_past_its_rpc_timeout_until_it_settles(contract, quick):
+    from google.api_core import exceptions as gax
+
+    client = FakeClient(hold=True)
+    task = asyncio.create_task(Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"]))
+    await asyncio.sleep(pubsub.PUBLISH_RPC_TIMEOUT_SECONDS + 0.005)  # past the RPC timeout, inside the grace
+    assert not task.done()
+    client.futures[0].set_exception(gax.DeadlineExceeded("rpc timed out"))  # it settles as a failure: now it is retried
+    await asyncio.sleep(0.01)
+    assert len(client.published) == 2
+    client.futures[1].set_result("1")
+    await task
+
+
+async def test_each_attempts_rpc_timeout_is_cut_to_the_budget_left(contract, quick, monkeypatch):
+    from google.api_core import exceptions as gax
+
+    monkeypatch.setattr(pubsub, "PUBLISH_RPC_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(pubsub, "PUBLISH_BUDGET_SECONDS", 0.5)
+    client = FakeClient(outcomes=[gax.ServiceUnavailable("down")])
+    with pytest.raises(gax.ServiceUnavailable):
+        await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+    timeouts = [p[5] for p in client.published]
+    assert all(t <= 0.5 for t in timeouts) and timeouts == sorted(timeouts, reverse=True)
 
 
 async def test_a_retryable_failure_resumes_the_key_then_publishes_again(contract, quick):

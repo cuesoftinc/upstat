@@ -71,11 +71,15 @@ func (w *pubsubWriter) Write(ctx context.Context, msgs ...Message) error {
 	type laneKey struct{ lane, key string }
 	results := make([]*pubsub.PublishResult, 0, len(msgs))
 	byKey := map[laneKey][]publishResult{}
+	// Check every lane before publishing anything, so a bad message can't
+	// return after earlier ones were queued without their key recovery.
 	for _, m := range msgs {
-		pub, ok := w.pubs[m.Topic]
-		if !ok {
+		if _, ok := w.pubs[m.Topic]; !ok {
 			return fmt.Errorf("%w: no topic for lane %s", ErrContract, m.Topic)
 		}
+	}
+	for _, m := range msgs {
+		pub := w.pubs[m.Topic]
 		attrs := map[string]string{"type": m.Type, "schema_version": m.SchemaVersion}
 		if m.RequestID != "" {
 			attrs["request_id"] = m.RequestID

@@ -39,14 +39,15 @@ log = logging.getLogger(__name__)
 # With message ordering on, the client ignores any retry or timeout it is given and retries a publish for ~136 years (it
 # overrides both with 2**32 seconds; only retry=None keeps the RPC timeout). This service runs one request at a time, so a
 # publish that cannot land must fail inside the push ack deadline instead of holding that slot: send() makes its own bounded
-# attempts and Pub/Sub redelivers the message if they all fail.
+# attempts and Pub/Sub redelivers the message if they all fail. An attempt is retried only once its future has settled with a
+# failure; one that may still succeed is never published again.
 PUBLISH_BUDGET_SECONDS = 30.0  # all attempts together
 PUBLISH_ATTEMPTS = 3
-PUBLISH_RPC_TIMEOUT_SECONDS = 10.0  # one attempt's RPC
-PUBLISH_WAIT_SECONDS = PUBLISH_RPC_TIMEOUT_SECONDS + 2.0  # one attempt's wait for its future
+PUBLISH_RPC_TIMEOUT_SECONDS = 10.0  # one attempt's RPC, cut to what is left of the budget
+PUBLISH_SETTLE_GRACE_SECONDS = 5.0  # how long past its RPC timeout an attempt's future is awaited: a backstop, not a deadline
 PUBLISH_BACKOFF_SECONDS = 0.5  # doubles after each failed attempt
 RETRYABLE = (gax.Aborted, gax.Cancelled, gax.DeadlineExceeded, gax.InternalServerError, gax.ResourceExhausted, gax.ServiceUnavailable, gax.Unknown,
-             PublishToPausedOrderingKeyException, TimeoutError)
+             PublishToPausedOrderingKeyException)
 
 
 class Publisher:
@@ -89,12 +90,20 @@ class Publisher:
         end = time.monotonic() + PUBLISH_BUDGET_SECONDS
         backoff = PUBLISH_BACKOFF_SECONDS
         for attempt in range(1, PUBLISH_ATTEMPTS + 1):
-            future = self._client.publish(path, body, ordering_key=key, retry=None, timeout=PUBLISH_RPC_TIMEOUT_SECONDS, **attributes)
+            rpc_timeout = min(PUBLISH_RPC_TIMEOUT_SECONDS, end - time.monotonic())
+            if rpc_timeout <= 0:
+                raise TimeoutError("publish budget spent")
+            future = self._client.publish(path, body, ordering_key=key, retry=None, timeout=rpc_timeout, **attributes)
             # Recovery hangs on the future, not on this coroutine: if the caller is cancelled while the publish is in flight, a
             # later failure must still un-pause the key.
             future.add_done_callback(lambda done: self._recover(done, path, key))
+            settled = asyncio.wrap_future(future)
+            done, _ = await asyncio.wait({settled}, timeout=rpc_timeout + PUBLISH_SETTLE_GRACE_SECONDS)
+            if not done:
+                settled.cancel()  # the publish itself carries on and may still land: it is not retried
+                raise TimeoutError("publish did not settle")
             try:
-                await asyncio.wait_for(asyncio.wrap_future(future), max(min(PUBLISH_WAIT_SECONDS, end - time.monotonic()), 0.01))
+                settled.result()
                 return
             except Exception as exc:
                 if not isinstance(exc, RETRYABLE) or attempt == PUBLISH_ATTEMPTS or end - time.monotonic() <= backoff:

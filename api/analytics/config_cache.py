@@ -3,6 +3,7 @@ amended by X-11): monitors, rules, channels and SLOs, each a JSON object
 common rewrites under <prefix>/config/<kind>.json. Loaded on start,
 reloaded when upstat.config.changed names a kind; Postgres is never read."""
 
+import asyncio
 import json
 import logging
 import time
@@ -29,6 +30,7 @@ class ConfigCache:
     versions: dict[str, int] = field(default_factory=dict)
     clock: Callable[[], float] = field(default_factory=lambda: time.monotonic, repr=False)
     _missed_at: dict[tuple[str, str], float] = field(default_factory=dict, repr=False)
+    _reloading: dict[str, asyncio.Task] = field(default_factory=dict, repr=False)
 
     async def load(self) -> None:
         for kind in KINDS:
@@ -53,9 +55,10 @@ class ConfigCache:
     async def find(self, kind: str, item_id: str) -> dict | None:
         """One monitor, channel, rule or SLO by id. Messages on different ordering keys can overtake the config.changed that
         announces their subject (a verify request for a channel made a moment ago), so a miss reloads that kind's snapshot
-        before the id is treated as unknown: once per id per RELOAD_GAP_SECONDS, so two new ids a second apart each get one,
-        and a flood of one unknown id costs one read. A snapshot that cannot be read is a miss, never an error: the caller
-        is partway through a delivery and must not be interrupted."""
+        before the id is treated as unknown. Lookups of one kind that overlap share one reload. An id that still misses after
+        a completed reload is not reloaded for again for RELOAD_GAP_SECONDS, so two new ids a second apart each get one and a
+        flood of one unknown id costs one read; a reload that was cut short or failed stamps nothing. A snapshot that cannot
+        be read is a miss, never an error: the caller is partway through a delivery and must not be interrupted."""
         item = getattr(self, kind).get(item_id)
         if item is not None:
             return item
@@ -63,14 +66,32 @@ class ConfigCache:
         last = self._missed_at.get((kind, item_id))
         if last is not None and now - last < RELOAD_GAP_SECONDS:
             return None
-        self._remember_miss(kind, item_id, now)
         try:
-            await self.reload(kind)
+            await self._reload_shared(kind)
         except Exception as exc:
             log.warning("config reload on a miss failed", extra={"kind": kind, "error": type(exc).__name__})
-            self._missed_at.pop((kind, item_id), None)  # try again on the next miss
             return None
-        return getattr(self, kind).get(item_id)
+        item = getattr(self, kind).get(item_id)
+        if item is None:
+            self._remember_miss(kind, item_id, self.clock())
+        return item
+
+    async def _reload_shared(self, kind: str) -> None:
+        """One reload of `kind` at a time. It runs as its own task, so a caller that is cancelled does not abandon it for the
+        others waiting on it."""
+        task = self._reloading.get(kind)
+        if task is None:
+            task = asyncio.ensure_future(self.reload(kind))
+            self._reloading[kind] = task
+
+            def finished(done: asyncio.Task) -> None:
+                if self._reloading.get(kind) is done:
+                    del self._reloading[kind]
+                if not done.cancelled():
+                    done.exception()  # retrieved here; each waiter sees it through the shield
+
+            task.add_done_callback(finished)
+        await asyncio.shield(task)
 
     def _remember_miss(self, kind: str, item_id: str, now: float) -> None:
         self._missed_at.pop((kind, item_id), None)
