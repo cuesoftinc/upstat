@@ -17,7 +17,6 @@ import {
   ConfigCacheService,
   type IngestKey,
 } from "./config-cache/config-cache.service";
-import { ConfigConsumerService } from "./config-cache/config-consumer.service";
 import { QuotaService } from "./quota/quota.service";
 import { StorageService } from "./storage/storage.service";
 import { UsageService } from "./usage/usage.service";
@@ -139,7 +138,6 @@ describe("gateway", () => {
     const loader = await collector(received, clientMode);
     collectorServer = loader.server;
     const config = loadConfig({
-      KAFKA_BROKERS: "localhost:1",
       STORAGE_DRIVER: "s3",
       STORAGE_BUCKET: "b",
       STORAGE_PREFIX: "upstat/test",
@@ -159,12 +157,6 @@ describe("gateway", () => {
       .useValue(config)
       .overrideProvider(StorageService)
       .useValue(stubStorage)
-      .overrideProvider(ConfigConsumerService)
-      .useValue({
-        running: false,
-        onModuleInit: async () => undefined,
-        onModuleDestroy: async () => undefined,
-      })
       .compile();
     app = module.createNestApplication({ bodyParser: false });
     configureHttp(app, config);
@@ -184,7 +176,7 @@ describe("gateway", () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
-  it("is ready without Kafka", async () => {
+  it("is ready once the snapshots load", async () => {
     await request(app.getHttpServer()).get("/ready").expect(200);
   });
 

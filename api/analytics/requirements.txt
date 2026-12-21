@@ -2,6 +2,7 @@ fastapi==0.168.1
 uvicorn[standard]==0.57.0
 pydantic-settings==2.16.4
 aiokafka==0.15.0
+google-cloud-pubsub==2.44.1
 jsonschema==4.26.0
 referencing==0.37.0
 google-cloud-storage==3.18.1

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, type OnModuleInit } from "@nestjs/common";
 import { CONFIG, type Config } from "../config/config";
 import { StorageService } from "../storage/storage.service";
 
@@ -35,14 +35,14 @@ export interface RegistryEvent {
 /**
  * The gateway's in-memory copy of the ingest keys and the event registry
  * (D6 as amended by X-11): loaded from the snapshots common writes.
- * Kafka reaches one instance per group, so correctness never rests on
- * it: every use rechecks the snapshot once the copy is older than
+ * There is no config.changed consumer (D4, owner ruling 21 Dec 2026):
+ * every use rechecks the snapshot once the copy is older than
  * CONFIG_MAX_AGE_SECONDS (a revocation reaches every instance within that
  * age), and a key the copy lacks rereads on its own throttle. Postgres is
  * never read.
  */
 @Injectable()
-export class ConfigCacheService {
+export class ConfigCacheService implements OnModuleInit {
   private readonly logger = new Logger(ConfigCacheService.name);
   private keys = new Map<string, IngestKey>();
   private registry = new Map<string, Map<string, RegistryEvent>>();
@@ -59,6 +59,11 @@ export class ConfigCacheService {
     @Inject(CONFIG) config: Pick<Config, "configMaxAgeMs">,
   ) {
     this.maxAgeMs = config.configMaxAgeMs;
+  }
+
+  /** Startup loads both snapshots before the app listens (readiness waits on it). */
+  async onModuleInit(): Promise<void> {
+    await this.load();
   }
 
   async load(): Promise<void> {
@@ -171,7 +176,7 @@ export class ConfigCacheService {
 
   /**
    * lookup on a copy no older than the max age, so a revoked key stops
-   * working on every instance without a Kafka broadcast. A key the copy
+   * working on every instance without a broadcast. A key the copy
    * lacks (created moments ago) rereads the snapshot once per key per 30 s
    * and at most once a second overall, which bounds what bad keys cost.
    */

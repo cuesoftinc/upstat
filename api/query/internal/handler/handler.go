@@ -170,11 +170,7 @@ type orgKey struct{}
 func (a *API) user(fn func(w http.ResponseWriter, r *http.Request, orgID string)) http.Handler {
 	return session.SessionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		userID, _ := session.UserIDFromContext(r.Context())
-		maxAge := a.AccessMaxAge
-		if maxAge <= 0 {
-			maxAge = DefaultAccessMaxAge
-		}
-		a.Access.Refresh(r.Context(), maxAge)
+		a.refreshAccess(r.Context())
 		orgID, _, ok := a.Access.ActiveOrg(userID)
 		if !ok && a.Access.Refresh(r.Context(), refreshFloor) {
 			orgID, _, ok = a.Access.ActiveOrg(userID)
@@ -187,6 +183,21 @@ func (a *API) user(fn func(w http.ResponseWriter, r *http.Request, orgID string)
 	}))
 }
 
+// refreshAccess rereads the snapshots when they are older than the maximum
+// age. Nothing else keeps them current: the config.changed consumer is gone,
+// so an instance that only serves internal calls (analytics' check: terms)
+// would otherwise keep its startup monitor list for good.
+func (a *API) refreshAccess(ctx context.Context) {
+	if a.Access == nil {
+		return
+	}
+	maxAge := a.AccessMaxAge
+	if maxAge <= 0 {
+		maxAge = DefaultAccessMaxAge
+	}
+	a.Access.Refresh(ctx, maxAge)
+}
+
 func (a *API) internal(fn func(w http.ResponseWriter, r *http.Request, orgID string)) http.Handler {
 	return a.Internal.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		orgID := r.URL.Query().Get("org_id")
@@ -194,6 +205,7 @@ func (a *API) internal(fn func(w http.ResponseWriter, r *http.Request, orgID str
 			httpx.WriteError(w, http.StatusUnprocessableEntity, "bad_shape", "org_id is required", nil)
 			return
 		}
+		a.refreshAccess(r.Context()) // before the handler resolves monitor ids
 		a.run(w, r, orgID, fn)
 	}))
 }

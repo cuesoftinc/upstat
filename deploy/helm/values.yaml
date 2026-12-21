@@ -25,6 +25,7 @@ services:
       PORT: "8080"
       DATABASE_URL: postgres://upstat_app:upstat_app@postgres:5432/upstat?sslmode=disable
       CLICKHOUSE_URL: http://clickhouse:8123/?database=upstat
+      BUS_DRIVER: kafka # self-host keeps Kafka; hosted GCP runs pubsub (D4)
       KAFKA_BROKERS: kafka:9092
       REDIS_HOST: redis
       STORAGE_DRIVER: s3
@@ -49,7 +50,6 @@ services:
       PORT: "8083"
       CLICKHOUSE_URL: http://clickhouse:8123/?database=upstat
       CLICKHOUSE_QUERY_USER: query_ro
-      KAFKA_BROKERS: kafka:9092
       STORAGE_DRIVER: s3
       STORAGE_BUCKET: upstat
       STORAGE_PREFIX: upstat/self
@@ -69,7 +69,6 @@ services:
       PORT: "8081"
       GRPC_PORT: "4317"
       OTLP_LOADER_ENDPOINT: http://otel-collector:4318
-      KAFKA_BROKERS: kafka:9092
       REDIS_HOST: redis
       STORAGE_DRIVER: s3
       STORAGE_BUCKET: upstat
@@ -85,6 +84,7 @@ services:
     env:
       PORT: "8082"
       QUERY_URL: http://api-query:8083
+      BUS_DRIVER: kafka # self-host keeps Kafka; hosted GCP runs pubsub (D4)
       KAFKA_BROKERS: kafka:9092
       REDIS_HOST: redis
       STORAGE_DRIVER: s3

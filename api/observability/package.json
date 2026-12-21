@@ -24,7 +24,6 @@
     "@nestjs/platform-express": "^12.7.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "kafkajs": "^2.2.4",
     "minio": "^8.0.7",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",

@@ -28,7 +28,6 @@ describe("QuotaService", () => {
   it("answers 503 with a retry hint when Valkey is unreachable", async () => {
     const valkey = new ValkeyService(
       loadConfig({
-        KAFKA_BROKERS: "localhost:1",
         STORAGE_BUCKET: "b",
         STORAGE_PREFIX: "upstat/test",
         OTLP_LOADER_ENDPOINT: "http://localhost:4318",
