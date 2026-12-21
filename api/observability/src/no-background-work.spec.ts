@@ -17,17 +17,12 @@ describe("no background work", () => {
     ).toEqual([]);
   });
 
-  it("uses timeouts only for the Kafka connect retry and the Valkey connect wait", () => {
+  it("uses timeouts only for the Valkey connect wait", () => {
     expect(
       sources
         .filter((s) => /setTimeout\s*\(/.test(s.text))
         .map((s) => s.file)
         .sort(),
-    ).toEqual(
-      [
-        join("config-cache", "config-consumer.service.ts"),
-        join("valkey", "valkey.service.ts"),
-      ].sort(),
-    );
+    ).toEqual([join("valkey", "valkey.service.ts")]);
   });
 });

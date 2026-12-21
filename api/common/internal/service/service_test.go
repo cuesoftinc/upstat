@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	kgo "github.com/segmentio/kafka-go"
 
 	"github.com/cuesoftinc/upstat/api/common/internal/auth"
 	"github.com/cuesoftinc/upstat/api/common/internal/config"
@@ -698,7 +697,7 @@ func TestEmailChannelVerificationCodeExpiryAttemptsAndConfirmation(t *testing.T)
 
 type sender struct {
 	p    *bus.Producer
-	sent []kgo.Message
+	sent []bus.Message
 	fail error         // Write answers with it when set
 	pool *pgxpool.Pool // when set, a Write while a connection is held fails the test
 	t    *testing.T
@@ -814,11 +813,11 @@ func TestWebhookChannelCreateAndRotateSecret(t *testing.T) {
 	}
 }
 
-func (s *sender) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (kgo.Message, error) {
+func (s *sender) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (bus.Message, error) {
 	return s.p.Message(ctx, event, key, requestID, data)
 }
 
-func (s *sender) Write(_ context.Context, msgs ...kgo.Message) error {
+func (s *sender) Write(_ context.Context, msgs ...bus.Message) error {
 	if s.pool != nil && s.pool.Stat().AcquiredConns() != 0 {
 		s.t.Errorf("kafka write while %d pooled connection(s) are held", s.pool.Stat().AcquiredConns())
 	}

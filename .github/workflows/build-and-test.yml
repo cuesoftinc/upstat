@@ -148,9 +148,17 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Tests (unit + Postgres, ClickHouse, Valkey and Kafka integration)
+      - name: Start the Pub/Sub emulator
+        # BUS_DRIVER=pubsub tests (D4). Service containers cannot take a command, so it starts here.
+        run: |
+          docker run -d --name pubsub-emulator -p 8085:8085 gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.1-emulators gcloud beta emulators pubsub start --host-port=0.0.0.0:8085
+          for i in $(seq 60); do curl -sf http://localhost:8085 >/dev/null && exit 0; sleep 1; done
+          docker logs pubsub-emulator; exit 1
+
+      - name: Tests (unit + Postgres, ClickHouse, Valkey, Kafka and Pub/Sub emulator integration)
         run: go test ./...
         env:
+          PUBSUB_EMULATOR_HOST: localhost:8085
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
           CLICKHOUSE_TEST_URL: http://localhost:8123/?database=upstat
           CLICKHOUSE_TEST_USER: default
@@ -254,8 +262,17 @@ jobs:
       - name: Lint
         run: ruff check .
 
+      - name: Start the Pub/Sub emulator
+        # BUS_DRIVER=pubsub tests (D4). Service containers cannot take a command, so it starts here.
+        run: |
+          docker run -d --name pubsub-emulator -p 8085:8085 gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.1-emulators gcloud beta emulators pubsub start --host-port=0.0.0.0:8085
+          for i in $(seq 60); do curl -sf http://localhost:8085 >/dev/null && exit 0; sleep 1; done
+          docker logs pubsub-emulator; exit 1
+
       - name: Tests (validate against api/common/contract)
         run: pytest
+        env:
+          PUBSUB_EMULATOR_HOST: localhost:8085
 
   probe:
     name: functions/probe · lint + test

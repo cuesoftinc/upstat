@@ -35,8 +35,8 @@ export interface RegistryEvent {
 /**
  * The gateway's in-memory copy of the ingest keys and the event registry
  * (D6 as amended by X-11): loaded from the snapshots common writes.
- * Kafka reaches one instance per group, so correctness never rests on
- * it: every use rechecks the snapshot once the copy is older than
+ * There is no config.changed consumer (D4, owner ruling 21 Dec 2026):
+ * every use rechecks the snapshot once the copy is older than
  * CONFIG_MAX_AGE_SECONDS (a revocation reaches every instance within that
  * age), and a key the copy lacks rereads on its own throttle. Postgres is
  * never read.
@@ -171,7 +171,7 @@ export class ConfigCacheService {
 
   /**
    * lookup on a copy no older than the max age, so a revoked key stops
-   * working on every instance without a Kafka broadcast. A key the copy
+   * working on every instance without a broadcast. A key the copy
    * lacks (created moments ago) rereads the snapshot once per key per 30 s
    * and at most once a second overall, which bounds what bad keys cost.
    */

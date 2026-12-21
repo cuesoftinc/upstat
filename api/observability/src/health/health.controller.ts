@@ -12,7 +12,7 @@ export class HealthController {
     return { status: "up" };
   }
 
-  /** Readiness: keys and registry loaded; Kafka is an accelerator, never a gate. */
+  /** Readiness: keys and registry loaded from the snapshots. */
   @Get("ready")
   ready(@Res() response: Response) {
     const ok = this.cache.loaded;

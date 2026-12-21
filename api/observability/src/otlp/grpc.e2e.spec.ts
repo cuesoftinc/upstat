@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 import { AppModule } from "../app.module";
 import { CONFIG, loadConfig } from "../config/config";
 import { ConfigCacheService } from "../config-cache/config-cache.service";
-import { ConfigConsumerService } from "../config-cache/config-consumer.service";
 import { StorageService } from "../storage/storage.service";
 
 const LOGS = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
@@ -72,7 +71,6 @@ describe("OTLP/gRPC transport", () => {
     const url = `http://127.0.0.1:${(collector.address() as AddressInfo).port}`;
     const port = await freePort();
     const config = loadConfig({
-      KAFKA_BROKERS: "localhost:1",
       STORAGE_DRIVER: "s3",
       STORAGE_BUCKET: "b",
       STORAGE_PREFIX: "upstat/test",
@@ -93,12 +91,6 @@ describe("OTLP/gRPC transport", () => {
           key === "ingest_keys"
             ? Buffer.from(JSON.stringify({ version: 1, items: [goodKey] }))
             : null,
-      })
-      .overrideProvider(ConfigConsumerService)
-      .useValue({
-        running: false,
-        onModuleInit: async () => undefined,
-        onModuleDestroy: async () => undefined,
       })
       .compile();
     await module.init();
