@@ -62,11 +62,15 @@ func NewPubSubProducer(ctx context.Context, cfg PubSubConfig, contract *Contract
 // is sent again by the next pass, and the consumers are idempotent.
 //
 // A failed publish on an ordering key pauses the key until ResumePublish.
-// Resuming is tied to the publish result itself (resumeOnFailure), not to
-// this call: if ctx ends before the result arrives, the result can still
-// fail later, and the key must not stay paused for every later message.
+// Resuming is tied to the publish results, not to this call: if ctx ends
+// before a result arrives, it can still fail later, and the key must not stay
+// paused for every later message. It waits until every message this call
+// queued on the key has settled, so none of them can publish ahead of the
+// batch the next pass resends (resumeAfterSettling).
 func (w *pubsubWriter) Write(ctx context.Context, msgs ...Message) error {
+	type laneKey struct{ lane, key string }
 	results := make([]*pubsub.PublishResult, 0, len(msgs))
+	byKey := map[laneKey][]publishResult{}
 	for _, m := range msgs {
 		pub, ok := w.pubs[m.Topic]
 		if !ok {
@@ -78,9 +82,13 @@ func (w *pubsubWriter) Write(ctx context.Context, msgs ...Message) error {
 		}
 		res := pub.Publish(ctx, &pubsub.Message{Data: m.Value, Attributes: attrs, OrderingKey: m.Key})
 		if m.Key != "" {
-			go resumeOnFailure(res, m.Key, pub.ResumePublish)
+			k := laneKey{m.Topic, m.Key}
+			byKey[k] = append(byKey[k], res)
 		}
 		results = append(results, res)
+	}
+	for k, rs := range byKey {
+		go resumeAfterSettling(rs, k.key, w.pubs[k.lane].ResumePublish)
 	}
 	var errs []error
 	for _, res := range results {
@@ -91,15 +99,23 @@ func (w *pubsubWriter) Write(ctx context.Context, msgs ...Message) error {
 	return errors.Join(errs...)
 }
 
-// publishResult is the slice of *pubsub.PublishResult resumeOnFailure needs.
+// publishResult is the slice of *pubsub.PublishResult resumeAfterSettling needs.
 type publishResult interface {
 	Get(ctx context.Context) (string, error)
 }
 
-// resumeOnFailure waits for the publish to settle, however long it takes and
-// whatever became of the caller, and resumes the ordering key if it failed.
-func resumeOnFailure(res publishResult, key string, resume func(orderingKey string)) {
-	if _, err := res.Get(context.Background()); err != nil {
+// resumeAfterSettling waits, however long it takes and whatever became of the
+// caller, for every result on one ordering key, then resumes the key once if
+// any failed. Resuming sooner would let a still-queued message on the key
+// publish ahead of the batch that is resent.
+func resumeAfterSettling(results []publishResult, key string, resume func(orderingKey string)) {
+	failed := false
+	for _, res := range results {
+		if _, err := res.Get(context.Background()); err != nil {
+			failed = true
+		}
+	}
+	if failed {
 		resume(key)
 	}
 }

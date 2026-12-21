@@ -14,7 +14,8 @@ from storage import ObjectMissing, ObjectStore
 log = logging.getLogger(__name__)
 
 KINDS = ("monitors", "rules", "channels", "slos")
-RELOAD_GAP_SECONDS = 5.0  # a lookup that misses reloads its kind at most this often
+RELOAD_GAP_SECONDS = 5.0  # an id that misses triggers a reload of its kind at most this often
+REMEMBERED_MISSES = 1024  # ids kept for that, at most
 
 
 @dataclass
@@ -27,7 +28,7 @@ class ConfigCache:
     slos: dict[str, dict] = field(default_factory=dict)
     versions: dict[str, int] = field(default_factory=dict)
     clock: Callable[[], float] = field(default_factory=lambda: time.monotonic, repr=False)
-    _reloaded_at: dict[str, float] = field(default_factory=dict, repr=False)
+    _missed_at: dict[tuple[str, str], float] = field(default_factory=dict, repr=False)
 
     async def load(self) -> None:
         for kind in KINDS:
@@ -51,15 +52,34 @@ class ConfigCache:
 
     async def find(self, kind: str, item_id: str) -> dict | None:
         """One monitor, channel, rule or SLO by id. Messages on different ordering keys can overtake the config.changed that
-        announces their subject (a verify request for a channel made a moment ago), so a miss reloads that kind's snapshot once,
-        at most once per RELOAD_GAP_SECONDS, before the id is treated as unknown."""
+        announces their subject (a verify request for a channel made a moment ago), so a miss reloads that kind's snapshot
+        before the id is treated as unknown: once per id per RELOAD_GAP_SECONDS, so two new ids a second apart each get one,
+        and a flood of one unknown id costs one read. A snapshot that cannot be read is a miss, never an error: the caller
+        is partway through a delivery and must not be interrupted."""
         item = getattr(self, kind).get(item_id)
-        last = self._reloaded_at.get(kind)
-        if item is None and (last is None or self.clock() - last >= RELOAD_GAP_SECONDS):
-            await self.reload(kind)  # a failed read leaves the gap unstamped, so the redelivery tries again
-            self._reloaded_at[kind] = self.clock()
-            item = getattr(self, kind).get(item_id)
-        return item
+        if item is not None:
+            return item
+        now = self.clock()
+        last = self._missed_at.get((kind, item_id))
+        if last is not None and now - last < RELOAD_GAP_SECONDS:
+            return None
+        self._remember_miss(kind, item_id, now)
+        try:
+            await self.reload(kind)
+        except Exception as exc:
+            log.warning("config reload on a miss failed", extra={"kind": kind, "error": type(exc).__name__})
+            self._missed_at.pop((kind, item_id), None)  # try again on the next miss
+            return None
+        return getattr(self, kind).get(item_id)
+
+    def _remember_miss(self, kind: str, item_id: str, now: float) -> None:
+        self._missed_at.pop((kind, item_id), None)
+        self._missed_at[(kind, item_id)] = now  # newest last
+        if len(self._missed_at) > REMEMBERED_MISSES:
+            for key in [k for k, at in self._missed_at.items() if now - at >= RELOAD_GAP_SECONDS]:
+                del self._missed_at[key]
+            while len(self._missed_at) > REMEMBERED_MISSES:
+                del self._missed_at[next(iter(self._missed_at))]  # the oldest
 
     def org_rules(self, org_id: str, signal: str | None = None) -> list[dict]:
         return [r for r in self.rules.values() if r["org_id"] == org_id and (signal is None or r["signal"] == signal)]

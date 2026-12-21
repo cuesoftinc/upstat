@@ -19,11 +19,12 @@ import binascii
 import json
 import logging
 import threading
+import time
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from google.api_core import exceptions as gax
-from google.api_core import retry as retries
+from google.cloud.pubsub_v1.publisher.exceptions import PublishToPausedOrderingKeyException
 
 import bus
 from app.config import Settings
@@ -35,13 +36,17 @@ from storage import ObjectStore
 
 log = logging.getLogger(__name__)
 
-# With message ordering on, the client retries a publish for ~136 years unless told otherwise. This service runs one request
-# at a time, so a publish that cannot land must fail inside the push ack deadline instead of holding that slot; Pub/Sub then
-# redelivers the message. PUBLISH_BUDGET_SECONDS bounds the retries, the wait adds a little for the last attempt.
-PUBLISH_BUDGET_SECONDS = 30.0
-PUBLISH_RPC_TIMEOUT_SECONDS = 10.0
-PUBLISH_WAIT_SECONDS = PUBLISH_BUDGET_SECONDS + 5.0
-RETRYABLE = (gax.Aborted, gax.Cancelled, gax.DeadlineExceeded, gax.InternalServerError, gax.ResourceExhausted, gax.ServiceUnavailable, gax.Unknown)
+# With message ordering on, the client ignores any retry or timeout it is given and retries a publish for ~136 years (it
+# overrides both with 2**32 seconds; only retry=None keeps the RPC timeout). This service runs one request at a time, so a
+# publish that cannot land must fail inside the push ack deadline instead of holding that slot: send() makes its own bounded
+# attempts and Pub/Sub redelivers the message if they all fail.
+PUBLISH_BUDGET_SECONDS = 30.0  # all attempts together
+PUBLISH_ATTEMPTS = 3
+PUBLISH_RPC_TIMEOUT_SECONDS = 10.0  # one attempt's RPC
+PUBLISH_WAIT_SECONDS = PUBLISH_RPC_TIMEOUT_SECONDS + 2.0  # one attempt's wait for its future
+PUBLISH_BACKOFF_SECONDS = 0.5  # doubles after each failed attempt
+RETRYABLE = (gax.Aborted, gax.Cancelled, gax.DeadlineExceeded, gax.InternalServerError, gax.ResourceExhausted, gax.ServiceUnavailable, gax.Unknown,
+             PublishToPausedOrderingKeyException, TimeoutError)
 
 
 class Publisher:
@@ -54,8 +59,6 @@ class Publisher:
         self._client = client
         self._topic_names = {bus.TOPIC_REQUESTS: settings.pubsub_topic_requests, bus.TOPIC_RESULTS: settings.pubsub_topic_results}
         self._paths: dict[str, str] = {}
-        self._retry = retries.Retry(predicate=retries.if_exception_type(*RETRYABLE), initial=0.1, maximum=5.0, multiplier=4,
-                                    timeout=PUBLISH_BUDGET_SECONDS)
 
     async def start(self) -> None:
         if self._client is None:
@@ -83,11 +86,24 @@ class Publisher:
         if request_id:
             attributes["request_id"] = request_id
         body = json.dumps(message, separators=(",", ":")).encode()
-        future = self._client.publish(path, body, ordering_key=key, retry=self._retry, timeout=PUBLISH_RPC_TIMEOUT_SECONDS, **attributes)
-        # Recovery hangs on the future, not on this coroutine: if the caller is cancelled while the publish is in flight, a
-        # later failure must still un-pause the key.
-        future.add_done_callback(lambda done: self._recover(done, path, key))
-        await asyncio.wait_for(asyncio.wrap_future(future), PUBLISH_WAIT_SECONDS)
+        end = time.monotonic() + PUBLISH_BUDGET_SECONDS
+        backoff = PUBLISH_BACKOFF_SECONDS
+        for attempt in range(1, PUBLISH_ATTEMPTS + 1):
+            future = self._client.publish(path, body, ordering_key=key, retry=None, timeout=PUBLISH_RPC_TIMEOUT_SECONDS, **attributes)
+            # Recovery hangs on the future, not on this coroutine: if the caller is cancelled while the publish is in flight, a
+            # later failure must still un-pause the key.
+            future.add_done_callback(lambda done: self._recover(done, path, key))
+            try:
+                await asyncio.wait_for(asyncio.wrap_future(future), max(min(PUBLISH_WAIT_SECONDS, end - time.monotonic()), 0.01))
+                return
+            except Exception as exc:
+                if not isinstance(exc, RETRYABLE) or attempt == PUBLISH_ATTEMPTS or end - time.monotonic() <= backoff:
+                    raise
+                log.warning("publish failed; retrying", extra={"attempt": attempt, "error": type(exc).__name__})
+            # The failed ordered attempt paused its key: resume it before the next attempt.
+            await asyncio.to_thread(self._resume, path, key)
+            await asyncio.sleep(backoff)
+            backoff *= 2
 
     def _recover(self, future, path: str, key: str) -> None:
         """A failed ordered publish pauses its key, and every later message for the key fails until it is resumed."""

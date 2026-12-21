@@ -193,26 +193,28 @@ class PublishFuture(Future):
 
 
 class FakeClient:
-    """publish() returns a Future the test settles: at once (result or error), or left pending with `hold`."""
+    """publish() returns a Future the test settles. `outcomes` is one entry per attempt (an error, or None for success; the last
+    repeats); `hold` leaves the futures pending."""
 
-    def __init__(self, error=None, paused=True, hold=False):
-        self.published, self.resumed, self.error, self.paused, self.hold, self.futures = [], [], error, paused, hold, []
+    def __init__(self, outcomes=(None,), paused=True, hold=False):
+        self.published, self.resumed, self.outcomes, self.paused, self.hold, self.futures, self.log = [], [], list(outcomes), paused, hold, [], []
 
     def topic_path(self, project, topic):
         return f"projects/{project}/topics/{topic}"
 
-    def publish(self, path, body, ordering_key="", retry=None, timeout=None, **attributes):
+    def publish(self, path, body, ordering_key="", retry="unset", timeout=None, **attributes):
         self.published.append((path, json.loads(body), ordering_key, attributes, retry, timeout))
+        self.log.append("publish")
         future = PublishFuture()
         self.futures.append(future)
-        if self.error and not self.hold:
-            future.set_exception(self.error)
-        elif not self.hold:
-            future.set_result("1")
+        outcome = self.outcomes[min(len(self.futures), len(self.outcomes)) - 1]
+        if not self.hold:
+            future.set_exception(outcome) if outcome else future.set_result("1")
         return future
 
     def resume_publish(self, path, key):
         self.resumed.append((path, key))
+        self.log.append("resume")
         if not self.paused:
             raise RuntimeError("Ordering key is not paused.")
 
@@ -240,22 +242,61 @@ async def test_a_publish_carries_the_attributes_the_ordering_key_and_waits_for_t
     assert client.resumed == []
 
 
-async def test_a_publish_is_bounded_not_retried_forever(contract, monkeypatch):
-    client = FakeClient(hold=True)
-    pub = Publisher(settings(), contract, MemoryStore(), client)
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(pubsub, "PUBLISH_BACKOFF_SECONDS", 0.0)
     monkeypatch.setattr(pubsub, "PUBLISH_WAIT_SECONDS", 0.05)
-    with pytest.raises(TimeoutError):
-        await pub.send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+
+
+async def test_a_publish_asks_the_client_for_no_retry_of_its_own(contract):
+    """With ordering on the client replaces any retry it is given by one lasting ~136 years; only None keeps the RPC timeout."""
+    client = FakeClient()
+    await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
     [(*_, retry, timeout)] = client.published
-    assert retry._timeout == pubsub.PUBLISH_BUDGET_SECONDS <= 30 and timeout == pubsub.PUBLISH_RPC_TIMEOUT_SECONDS
+    assert retry is None and timeout == pubsub.PUBLISH_RPC_TIMEOUT_SECONDS
+
+
+async def test_a_publish_that_never_lands_gives_up_after_its_attempts(contract, quick):
+    client = FakeClient(hold=True)
+    with pytest.raises(TimeoutError):
+        await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+    assert len(client.published) == pubsub.PUBLISH_ATTEMPTS
+
+
+async def test_a_publish_gives_up_within_its_budget(contract, quick, monkeypatch):
+    monkeypatch.setattr(pubsub, "PUBLISH_BUDGET_SECONDS", 0.0)
+    client = FakeClient(hold=True)
+    with pytest.raises(TimeoutError):
+        await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+    assert len(client.published) == 1
+
+
+async def test_a_retryable_failure_resumes_the_key_then_publishes_again(contract, quick):
+    from google.api_core import exceptions as gax
+
+    client = FakeClient(outcomes=[gax.ServiceUnavailable("down"), gax.ServiceUnavailable("down"), None])
+    await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+    assert len(client.published) == 3
+    # Each retry is preceded by a resume (the done-callback's own resume may add more, on its thread).
+    first, second = [i for i, e in enumerate(client.log) if e == "publish"][1:]
+    assert "resume" in client.log[:first] and "resume" in client.log[first:second]
+
+
+async def test_a_failure_that_cannot_succeed_is_not_retried(contract, quick):
+    from google.api_core import exceptions as gax
+
+    client = FakeClient(outcomes=[gax.InvalidArgument("bad")])
+    with pytest.raises(gax.InvalidArgument):
+        await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+    assert len(client.published) == 1
+    assert await resumed(client) == [("projects/p/topics/upstat-requests", "monitors")]
 
 
 @pytest.mark.parametrize("paused", [True, False])
 async def test_a_failed_ordered_publish_resumes_its_key_and_raises(contract, paused):
-    client = FakeClient(error=ConnectionError("unavailable"), paused=paused)
-    pub = Publisher(settings(), contract, MemoryStore(), client)
+    client = FakeClient(outcomes=[ConnectionError("unavailable")], paused=paused)
     with pytest.raises(ConnectionError):
-        await pub.send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
+        await Publisher(settings(), contract, MemoryStore(), client).send(bus.CONFIG_CHANGED, "monitors", example("config.changed")["data"])
     assert await resumed(client) == [("projects/p/topics/upstat-requests", "monitors")]
 
 

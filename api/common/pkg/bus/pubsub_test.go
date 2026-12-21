@@ -181,11 +181,11 @@ func (r lateResult) Get(ctx context.Context) (string, error) {
 }
 
 // A publish whose caller gave up can still fail afterwards: the key is
-// resumed when the result settles, not when the caller stops waiting.
+// resumed when the results settle, not when the caller stops waiting.
 func TestOrderingKeyResumesWhenALateResultFails(t *testing.T) {
-	resumed := make(chan string, 1)
+	resumed := make(chan string, 2)
 	res := lateResult{settle: make(chan struct{}), err: errors.New("unavailable")}
-	go resumeOnFailure(res, "monitor-1", func(k string) { resumed <- k })
+	go resumeAfterSettling([]publishResult{res}, "monitor-1", func(k string) { resumed <- k })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -208,8 +208,35 @@ func TestOrderingKeyResumesWhenALateResultFails(t *testing.T) {
 	}
 }
 
-func TestOrderingKeyIsLeftAloneWhenTheResultSucceeds(t *testing.T) {
+// Later bundles on the key may still be queued when the first fails: the key
+// is resumed once, only after all of them have settled.
+func TestOrderingKeyResumesOnceAfterAllResultsSettle(t *testing.T) {
+	resumed := make(chan string, 2)
+	failed := lateResult{settle: make(chan struct{}), err: errors.New("unavailable")}
+	paused := lateResult{settle: make(chan struct{}), err: errors.New("publishing paused")}
+	go resumeAfterSettling([]publishResult{failed, paused}, "monitor-1", func(k string) { resumed <- k })
+
+	close(failed.settle) // the first bundle fails while the second is still queued
+	select {
+	case k := <-resumed:
+		t.Fatalf("key %q resumed while a later bundle on it was unsettled", k)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(paused.settle)
+	select {
+	case <-resumed:
+	case <-time.After(time.Second):
+		t.Fatal("key not resumed after every result settled")
+	}
+	select {
+	case k := <-resumed:
+		t.Fatalf("key %q resumed twice", k)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestOrderingKeyIsLeftAloneWhenTheResultsSucceed(t *testing.T) {
 	res := lateResult{settle: make(chan struct{})}
 	close(res.settle)
-	resumeOnFailure(res, "monitor-1", func(string) { t.Fatal("resumed a key whose publish succeeded") })
+	resumeAfterSettling([]publishResult{res, res}, "monitor-1", func(string) { t.Fatal("resumed a key whose publishes succeeded") })
 }
