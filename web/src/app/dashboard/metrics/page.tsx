@@ -2,6 +2,8 @@
 import { RequestError } from "@/components/ui/RequestError";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 import { FacetGroup } from "@/components/ui/FacetGroup";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
@@ -24,6 +26,7 @@ import { PageTabs } from "../page-tabs";
  * saved views (MI-18).
  */
 export default function MetricsExplorerPage() {
+  const perms = usePermissions();
   const ctrl = useMetricsExplorerController();
   const { summary } = useMetricsController();
   const services = useServicesController();
@@ -92,13 +95,14 @@ export default function MetricsExplorerPage() {
           >
             Save view
           </Button>
-          <Button
+          <GatedButton
             kind="quiet"
+            denied={perms.denied("dashboard.edit")}
             onClick={() => setSaveOpen(true)}
             data-testid="save-to-dashboard"
           >
             Save to dashboard
-          </Button>
+          </GatedButton>
         </div>
       </header>
 
@@ -226,7 +230,8 @@ export default function MetricsExplorerPage() {
             <Button kind="quiet" onClick={() => setSaveOpen(false)}>
               Cancel
             </Button>
-            <Button
+            <GatedButton
+              denied={perms.denied("dashboard.edit")}
               disabled={!saveDashboard || !saveTitle.trim()}
               onClick={async () => {
                 if (!saveDashboard) return;
@@ -236,7 +241,7 @@ export default function MetricsExplorerPage() {
               data-testid="confirm-save-to-dashboard"
             >
               Save
-            </Button>
+            </GatedButton>
           </>
         }
       >

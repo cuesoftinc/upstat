@@ -8,6 +8,8 @@ const { rerun, reloadServices, h } = vi.hoisted(() => ({
   h: {
     explorer: { current: {} as Record<string, unknown> },
     services: { current: {} as Record<string, unknown> },
+    // null = allowed, a string = the denial reason
+    perms: { current: null as string | null },
   },
 }));
 vi.mock("@/controllers/explorer", async () => {
@@ -46,6 +48,14 @@ vi.mock("@/controllers/dashboards", async () => {
 vi.mock("@/components/ui/TimeseriesPanel", () => ({
   TimeseriesPanel: () => <div data-testid="chart" />,
 }));
+vi.mock("@/controllers/permissions", () => ({
+  usePermissions: () => ({
+    role: "member",
+    loading: false,
+    can: () => h.perms.current === null,
+    denied: () => h.perms.current,
+  }),
+}));
 
 import MetricsExplorerPage from "./page";
 
@@ -81,6 +91,7 @@ function services(error: Error | null) {
 describe("MetricsExplorerPage load failures", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    h.perms.current = null;
   });
 
   it("chart: shows the error state with a working retry, not an empty chart", () => {
@@ -115,5 +126,27 @@ describe("MetricsExplorerPage load failures", () => {
     expect(screen.getByTestId("chart")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(reloadServices).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("MetricsExplorerPage save to dashboard", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.perms.current = null;
+  });
+
+  it("enables the button when the role may edit dashboards", () => {
+    explorer(null);
+    services(null);
+    render(<MetricsExplorerPage />);
+    expect(screen.getByTestId("save-to-dashboard")).toBeEnabled();
+  });
+
+  it("disables the button when the role may not edit dashboards", () => {
+    h.perms.current = "Requires the member role or higher.";
+    explorer(null);
+    services(null);
+    render(<MetricsExplorerPage />);
+    expect(screen.getByTestId("save-to-dashboard")).toBeDisabled();
   });
 });

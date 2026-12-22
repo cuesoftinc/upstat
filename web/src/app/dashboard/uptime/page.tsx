@@ -180,6 +180,7 @@ export default function UptimePage() {
                           : undefined
                   }
                   muted={m.muted}
+                  mutedDenied={perms.denied("monitor.edit")}
                   onMutedChange={(muted) => void ctrl.setMuted(m.id, muted)}
                   onClick={() => router.push(`/dashboard/uptime/${m.id}`)}
                 />

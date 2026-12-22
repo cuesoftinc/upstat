@@ -127,6 +127,7 @@ export default function DashboardsPage() {
                 updated={`updated ${ageLabel(d.updated_at)} ago`}
                 favorite={d.favorite}
                 shared={d.shared}
+                favoriteDenied={perms.denied("dashboard.edit")}
                 onFavoriteChange={(favorite) =>
                   void toggleFavorite(d.id, favorite)
                 }

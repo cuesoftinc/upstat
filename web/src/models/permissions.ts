@@ -23,6 +23,7 @@ export const ACTION_MIN_ROLE = {
   "synthetic.delete": "member",
   "synthetic.run": "member",
   "monitor.create": "member",
+  "monitor.edit": "member",
   "channel.verify": "member",
   "channel.delete": "admin",
   "rule.edit": "member",

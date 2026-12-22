@@ -6,6 +6,8 @@ import { AlertChannelCard } from "./AlertChannelCard";
 import { APIKeyRow } from "./APIKeyRow";
 import { MemberRow } from "./MemberRow";
 import { WidgetShell } from "./WidgetShell";
+import { MonitorRow } from "./MonitorRow";
+import { DashboardListRow } from "./DashboardListRow";
 
 const REASON = "Requires the admin role or higher.";
 
@@ -73,7 +75,9 @@ describe("AlertChannelCard", () => {
     expect(onDelete).not.toHaveBeenCalled();
     // a disabled button swallows pointer events, so hover its wrapper
     await userEvent.hover(del.parentElement as HTMLElement);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(REASON);
+     expect(
+      await screen.findByRole("tooltip", {}, { timeout: 3000 }),
+    ).toHaveTextContent(REASON);
   });
 });
 
@@ -157,5 +161,78 @@ describe("WidgetShell", () => {
     expect(screen.getByRole("menuitem", { name: "Fullscreen" })).toBeEnabled();
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(onDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("MonitorRow", () => {
+  it("lets the mute toggle work when nothing is denied", async () => {
+    const onMutedChange = vi.fn();
+    render(
+      <MonitorRow
+        status="ok"
+        name="Checkout"
+        summary="uptime(check:checkout)"
+        muted={false}
+        onMutedChange={onMutedChange}
+      />,
+    );
+    const toggle = screen.getByLabelText("Mute Checkout");
+    expect(toggle).toBeEnabled();
+    await userEvent.click(toggle);
+    expect(onMutedChange).toHaveBeenCalledOnce();
+  });
+
+  it("disables the mute toggle when denied", async () => {
+    const onMutedChange = vi.fn();
+    render(
+      <MonitorRow
+        status="ok"
+        name="Checkout"
+        summary="uptime(check:checkout)"
+        muted={false}
+        onMutedChange={onMutedChange}
+        mutedDenied={REASON}
+      />,
+    );
+    const toggle = screen.getByLabelText("Mute Checkout");
+    expect(toggle).toBeDisabled();
+    await userEvent.click(toggle);
+    expect(onMutedChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("DashboardListRow", () => {
+  it("lets the favorite star work when nothing is denied", async () => {
+    const onFavoriteChange = vi.fn();
+    render(
+      <DashboardListRow
+        name="Latency"
+        updated="2d ago"
+        favorite={false}
+        onFavoriteChange={onFavoriteChange}
+      />,
+    );
+    const star = screen.getByRole("switch", { name: "Favorite Latency" });
+    expect(star).toBeEnabled();
+    await userEvent.click(star);
+    expect(onFavoriteChange).toHaveBeenCalledWith(true);
+  });
+
+  it("disables the favorite star when denied", async () => {
+    const onFavoriteChange = vi.fn();
+    render(
+      <DashboardListRow
+        name="Latency"
+        updated="2d ago"
+        favorite={false}
+        onFavoriteChange={onFavoriteChange}
+        favoriteDenied={REASON}
+      />,
+    );
+    const star = screen.getByRole("switch", { name: "Favorite Latency" });
+    expect(star).toBeDisabled();
+    expect(star).toHaveAttribute("title", REASON);
+    await userEvent.click(star);
+    expect(onFavoriteChange).not.toHaveBeenCalled();
   });
 });

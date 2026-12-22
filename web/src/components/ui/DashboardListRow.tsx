@@ -9,7 +9,8 @@ export interface DashboardListRowProps {
   updated: string;
   favorite: boolean;
   onFavoriteChange?: (favorite: boolean) => void;
-  /** Org-shared indicator (§8.2b). */
+  /** Reason the favorite star is disabled (a role gate), or null/undefined when allowed. */
+  favoriteDenied?: string | null; /** Org-shared indicator (§8.2b). */
   shared?: boolean;
   /** Secondary meta next to the name, e.g. `8 widgets` (Figma 126:323). */
   meta?: string;
@@ -23,6 +24,7 @@ export function DashboardListRow({
   updated,
   favorite,
   onFavoriteChange,
+  favoriteDenied,
   shared = false,
   meta,
   onClick,
@@ -41,11 +43,14 @@ export function DashboardListRow({
         role="switch"
         aria-checked={favorite}
         aria-label={`Favorite ${name}`}
+        disabled={Boolean(favoriteDenied)}
+        title={favoriteDenied ?? undefined}
         onClick={() => onFavoriteChange?.(!favorite)}
         className={clsx(
           "transition-colors duration-[var(--duration-fast)]",
           // brand-green favorite star per the frames (125:13 + 126:323)
           favorite ? "text-brand" : "text-text-2 hover:text-text",
+          "disabled:cursor-not-allowed disabled:opacity-50",
         )}
       >
         <Star className="size-4" fill={favorite ? "currentColor" : "none"} />

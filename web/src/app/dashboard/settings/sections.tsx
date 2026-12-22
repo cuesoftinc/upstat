@@ -10,7 +10,6 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { APIKeyRow } from "@/components/ui/APIKeyRow";
 import { AlertChannelCard } from "@/components/ui/AlertChannelCard";
-import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { MemberRow } from "@/components/ui/MemberRow";
 import { Select } from "@/components/ui/Select";
