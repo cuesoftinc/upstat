@@ -1,4 +1,9 @@
 import Link from "next/link";
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Page not found",
+};
 
 /**
  * 404 — token-based, on-brand (design.md §2; MI catalog polish rules).

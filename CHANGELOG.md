@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Every page has a distinct, page-first document title (`<Page> | Upstat`), set only by the root title template, and `/dashboard` has its own "Overview" title (#491).
+
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).
 - Dependabot updates the two Go modules together in one grouped PR, so an api/common bump no longer breaks api/query's build (#441).
 - Backend rebuilt on the system design: common, query, gateway, analytics.
