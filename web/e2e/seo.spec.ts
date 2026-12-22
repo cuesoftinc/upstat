@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
-
+import { expect, test, type Page } from "@playwright/test";
 /**
  * SEO plumbing lock (2026-07-21): sitemap + robots + canonical +
  * og/twitter card + product-branded icons + web manifest.
@@ -220,6 +219,13 @@ test("web manifest is linked, resolves, and carries the product identity", async
   }
 });
 
+async function signIn(page: Page) {
+  await page.goto("/signin");
+  await page.getByRole("button", { name: /continue with google/i }).click();
+  await page.waitForURL("**/dashboard**");
+  await expect(page.getByTestId("dashboard-home")).toBeVisible();
+}
+
 const TITLE_SUFFIX = " | Upstat";
 
 test("title table has no duplicates", () => {
@@ -230,6 +236,8 @@ test("title table has no duplicates", () => {
 
 for (const [route, name] of Object.entries(product.titles ?? {})) {
   test(`title: ${route}`, async ({ page }) => {
+    // signed-out visitors are redirected to /signin, so sign in first
+    if (route.startsWith("/dashboard")) await signIn(page);
     await page.goto(route);
     await expect(page).toHaveTitle(`${name}${TITLE_SUFFIX}`);
   });

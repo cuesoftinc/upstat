@@ -915,9 +915,13 @@ Discoverability layer (per-product values only):
   remaining app routes were covered in #473 (see "Document titles" below).
 - **Document titles (as-built, #473).** Every navigable page sets a unique,
   page-first title, `<Page or resource> | Upstat` (WCAG 2.2 SC 2.4.2). The
-  root `template: "%s | Upstat"` in `src/app/layout.tsx` is the only
-  mechanism that adds the suffix, so routes set a plain `title: "Page"` and
-  the suffix is applied once and never doubled. Client pages can't export
+  root `template: "%s | Upstat"` in `src/app/layout.tsx` adds the suffix.
+  A section layout that sets a plain `title` stops Next.js from passing the
+  template down, so the pages below it would lose the suffix. Section layouts
+  (dashboards, incidents, metrics, monitors, rum, traces, uptime and
+  uptime/checks/[id]) therefore set `title: { default: "Name", template:
+  "%s | Upstat" }`, and leaf routes set a plain `title: "Page"`, so the
+  suffix is applied once and never doubled. Client pages can't export
   metadata, so each route gets a sibling `layout.tsx` (`generateMetadata`
   where the name is in the URL: `/status/{slug}`,
   `/dashboard/traces/services/{service}`). `/dashboard` is the exception: a
