@@ -26,7 +26,11 @@ Natively: `make run-analytics`.
 
 | Variable | Purpose |
 | --- | --- |
-| `KAFKA_BROKERS` | Kafka brokers for the shared config/result lanes |
+| `BUS_DRIVER` | `kafka` (default) or `pubsub` (hosted on GCP); anything else fails startup |
+| `KAFKA_BROKERS` | Kafka brokers for the shared config/result lanes (`BUS_DRIVER=kafka` only) |
+| `PUBSUB_PROJECT` | Project holding the topics; falls back to `GOOGLE_CLOUD_PROJECT` (`BUS_DRIVER=pubsub`) |
+| `PUBSUB_TOPIC_REQUESTS` / `PUBSUB_TOPIC_RESULTS` | Topics replacing the lanes; default `upstat-requests` / `upstat-results` |
+| `PUBSUB_PUSH_AUDIENCE` / `PUBSUB_PUSH_INVOKER_EMAIL` | OIDC audience and push service account `POST /internal/pubsub` accepts; unset refuses every push |
 | `QUERY_URL` | Base URL of `api/query` (default `http://localhost:8083`) |
 | `INTERNAL_TOKEN` | Shared secret for internal `api/query` and `api/common` calls |
 | `STORAGE_*` | Object store for insight artifacts (GCS in cloud, S3 locally) |

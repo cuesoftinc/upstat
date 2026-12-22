@@ -7,7 +7,7 @@ reads os.environ.
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,7 +17,11 @@ class Settings(BaseSettings):
     port: int = 8082
     log_level: str = "INFO"
 
-    kafka_brokers: str = Field(min_length=1)
+    # kafka: the shared Aiven/self-hosted lanes (compose, Helm, self-host). pubsub: Google Pub/Sub, hosted on GCP.
+    bus_driver: Literal["kafka", "pubsub"] = "kafka"
+
+    # Required when bus_driver is kafka; neither this block nor WAKE_COMMON_URL is read in pubsub mode.
+    kafka_brokers: str = ""
     kafka_username: str = ""
     kafka_password: str = ""
     kafka_ssl_ca: str = ""
@@ -51,6 +55,15 @@ class Settings(BaseSettings):
     # api/common, woken after each result sent for it (scale to zero).
     wake_common_url: str = ""
 
+    # Pub/Sub (bus_driver=pubsub). The project falls back to GOOGLE_CLOUD_PROJECT; the runtime service account is the identity.
+    pubsub_project: str = ""
+    pubsub_topic_requests: str = "upstat-requests"  # replaces the lane cuelabs.requests
+    pubsub_topic_results: str = "upstat-results"  # replaces the lane cuelabs.results
+    # POST /internal/pubsub: the OIDC audience (this service's URL) and the push service account's verified email.
+    # Unset fails closed.
+    pubsub_push_audience: str = ""
+    pubsub_push_invoker_email: str = ""
+
     # Notifications (U-4, X-7: Brevo REST, no SMTP).
     brevo_api_key: str = ""
     brevo_from_email: str = ""
@@ -74,6 +87,24 @@ class Settings(BaseSettings):
     worker_enabled: bool = True
 
     contract_dir: str = "contract"
+
+    @field_validator("redis_key_prefix")
+    @classmethod
+    def _prefix_ends_with_colon(cls, value: str) -> str:
+        """A non-empty Valkey key prefix ends with a colon; an empty one stays empty."""
+        return value if value == "" or value.endswith(":") else value + ":"
+
+    @model_validator(mode="after")
+    def _bus_settings_are_present(self) -> "Settings":
+        if self.bus_driver == "kafka" and not self.kafka_brokers.strip():
+            raise ValueError("KAFKA_BROKERS is required when BUS_DRIVER=kafka")
+        if self.bus_driver == "pubsub" and not self.pubsub_project_id:
+            raise ValueError("PUBSUB_PROJECT (or GOOGLE_CLOUD_PROJECT) is required when BUS_DRIVER=pubsub")
+        return self
+
+    @property
+    def pubsub_project_id(self) -> str:
+        return self.pubsub_project or self.google_cloud_project
 
     @property
     def internal_invoker_list(self) -> list[str]:

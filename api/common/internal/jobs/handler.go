@@ -70,9 +70,18 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // authorize fails closed: unset scheduler config is 503, the token is never logged.
 func (h Handler) authorize(w http.ResponseWriter, r *http.Request) bool {
 	cfg := config.LoadScheduler()
-	if !cfg.Configured() {
-		slog.Error("scheduler auth not configured")
-		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "scheduler auth is not configured"})
+	return Authorize(w, r, h.Verifier, "scheduler", cfg.Audience, cfg.InvokerEmail)
+}
+
+// Authorize admits a request that carries a Google OIDC bearer token for
+// audience, issued to the verified invoker email, and answers 503, 401 or 403
+// otherwise (writing the response). who names the caller in logs and errors
+// (the scheduler, a Pub/Sub push). Missing audience or invoker is 503, never
+// open.
+func Authorize(w http.ResponseWriter, r *http.Request, v TokenVerifier, who, audience, invoker string) bool {
+	if audience == "" || invoker == "" {
+		slog.Error(who + " auth not configured")
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: who + " auth is not configured"})
 		return false
 	}
 
@@ -82,15 +91,15 @@ func (h Handler) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	claims, err := h.Verifier.Verify(r.Context(), fields[1], cfg.Audience)
+	claims, err := v.Verify(r.Context(), fields[1], audience)
 	if err != nil || claims == nil {
-		slog.Warn("scheduler token rejected", "error", err)
+		slog.Warn(who+" token rejected", "error", err)
 		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid token"})
 		return false
 	}
 
-	if !claims.EmailVerified || claims.Email != cfg.InvokerEmail {
-		slog.Warn("scheduler token rejected: caller is not the invoker")
+	if !claims.EmailVerified || claims.Email != invoker {
+		slog.Warn(who + " token rejected: caller is not the invoker")
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: "caller is not allowed"})
 		return false
 	}

@@ -24,8 +24,23 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     trace: "on-first-retry",
+    // The app's default theme is dark (key absent); the suite runs light.
+    storageState: {
+      cookies: [],
+      origins: [
+        {
+          origin: `http://127.0.0.1:${PORT}`,
+          localStorage: [{ name: "upstat.theme", value: "light" }],
+        },
+      ],
+    },
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"], colorScheme: "light" },
+    },
+  ],
   webServer: {
     command: process.env.CI
       ? `npm run start -- -p ${PORT} --hostname 127.0.0.1`
@@ -40,6 +55,7 @@ export default defineConfig({
     timeout: 120_000,
     env: {
       NEXT_PUBLIC_TEST_MODE: "true",
+      PORT: String(PORT),
     },
   },
 });

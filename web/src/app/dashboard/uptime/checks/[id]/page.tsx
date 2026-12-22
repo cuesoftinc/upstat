@@ -9,7 +9,7 @@ import { StatusPill } from "@/components/ui/StatusPill";
 import { StepResultRow } from "@/components/ui/StepResultRow";
 import { UptimeCard } from "@/components/ui/UptimeCard";
 import { ageLabel } from "@/controllers/shell";
-import { monitorPillStatus } from "@/controllers/monitors";
+import { monitorPillStatus } from "@/controllers/monitor-status";
 import {
   useSyntheticContext,
   useSyntheticRunController,

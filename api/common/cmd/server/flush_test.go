@@ -196,3 +196,21 @@ func TestPassSettlesEvenWhenChecksFail(t *testing.T) {
 		t.Fatal("a failed check skipped the settle; analytics' timers would stall")
 	}
 }
+
+// On the Pub/Sub driver a pass flushes but never settles analytics or waits
+// for caught-up: there is nothing to drain.
+func TestPassWithoutSettleFlushesOnly(t *testing.T) {
+	var order []string
+	p := pass{
+		checks:  func(context.Context) error { order = append(order, "checks"); return nil },
+		retry:   func(context.Context) { order = append(order, "retry") },
+		flush:   func(context.Context) { order = append(order, "flush") },
+		settles: true,
+	}
+	if err := p.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, " "); got != "checks retry flush" {
+		t.Fatalf("order = %q; want checks retry flush", got)
+	}
+}

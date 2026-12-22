@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	kgo "github.com/segmentio/kafka-go"
 
 	"github.com/cuesoftinc/upstat/api/common/internal/auth"
 	"github.com/cuesoftinc/upstat/api/common/internal/config"
@@ -155,6 +154,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
+	t.Cleanup(func() { outboxHonoursContract(t, db) }) // runs before db.Close
 	if err := migrations.Apply(ctx, db.Pool); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,8 @@ func newEnv(t *testing.T) *env {
 	}
 	prober := &fakeProber{fail: map[string]bool{}}
 	results := &fakeResults{}
-	cfg := &config.Config{Probes: map[string]string{"us-central1": "http://p1", "us-east4": "http://p2"}, MonitorCapPerOrg: 5}
+	cfg := &config.Config{Probes: map[string]string{"us-central1": "http://p1", "us-east4": "http://p2"}, MonitorCapPerOrg: 5,
+		VerificationSecret: "test-verification-secret"}
 	telemetry := &fakeTelemetry{hasData: true}
 	return &env{s: service.New(db, blobs, cfg, prober, telemetry, results), db: db, blobs: blobs, prober: prober, results: results, telemetry: telemetry}
 }
@@ -609,9 +610,95 @@ func TestDeliveriesDriveTheFeedAndChannelHealth(t *testing.T) {
 	}
 }
 
+func TestEmailChannelVerificationCodeExpiryAttemptsAndConfirmation(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	start := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	e.s.Now = func() time.Time { return start }
+
+	newCode := func(target string) (*model.Channel, string) {
+		t.Helper()
+		ch, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "email", Target: target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.s.VerifyChannel(ctx, c, ch.ID); err != nil {
+			t.Fatal(err)
+		}
+		var code string
+		if err := e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT payload->>'code' FROM outbox WHERE event = $1 ORDER BY id DESC LIMIT 1`, bus.EventVerifyRequested).Scan(&code)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(code) != 6 {
+			t.Fatalf("verification code has length %d", len(code))
+		}
+		return ch, code
+	}
+
+	limited, limitedCode := newCode("limited@example.com")
+	wrongCode := "000000"
+	if limitedCode == wrongCode {
+		wrongCode = "000001"
+	}
+	for i := 0; i < 2; i++ {
+		if err := e.s.ConfirmEmailChannel(ctx, c, limited.ID, wrongCode); code(err) != "invalid_code" {
+			t.Fatalf("wrong code attempt %d: %v", i+1, err)
+		}
+	}
+	if err := e.s.ConfirmEmailChannel(ctx, c, limited.ID, wrongCode); code(err) != "attempts_exhausted" {
+		t.Fatalf("third wrong code attempt: %v", err)
+	}
+
+	start = start.Add(13 * time.Minute)
+	expiring, expiringCode := newCode("expiring@example.com")
+	start = start.Add(15 * time.Minute)
+	if err := e.s.ConfirmEmailChannel(ctx, c, expiring.ID, expiringCode); code(err) != "code_expired" {
+		t.Fatalf("expired code: %v", err)
+	}
+
+	start = start.Add(13 * time.Minute)
+	valid, validCode := newCode("valid@example.com")
+	if err := e.s.ConfirmEmailChannel(ctx, c, valid.ID, validCode); err != nil {
+		t.Fatalf("confirm valid code: %v", err)
+	}
+	got, err := e.s.GetChannel(ctx, c, valid.ID)
+	if err != nil || got.Health != "verified" {
+		t.Fatalf("confirmed email channel: err=%v channel=%+v", err, got)
+	}
+
+	// A consumed code cannot be replayed: the digest is cleared on confirm.
+	if err := e.s.ConfirmEmailChannel(ctx, c, valid.ID, validCode); code(err) != "code_not_requested" {
+		t.Fatalf("reused code after confirm: %v", err)
+	}
+
+	// A caller from another org gets a 404 and burns no attempts.
+	other := e.withOrg(t, "grace@example.com", "Globex")
+	pending, pendingCode := newCode("pending@example.com")
+	for i := 0; i < 3; i++ {
+		if err := e.s.ConfirmEmailChannel(ctx, other, pending.ID, pendingCode); code(err) != "not_found" {
+			t.Fatalf("cross-org confirm %d: %v", i+1, err)
+		}
+	}
+	var attempts int
+	if err := e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT email_verification_attempts FROM channels WHERE id = $1`, pending.ID).Scan(&attempts)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 {
+		t.Fatalf("cross-org confirms burned %d attempts", attempts)
+	}
+	if err := e.s.ConfirmEmailChannel(ctx, c, pending.ID, pendingCode); err != nil {
+		t.Fatalf("owner confirm after cross-org attempt: %v", err)
+	}
+}
+
 type sender struct {
 	p    *bus.Producer
-	sent []kgo.Message
+	sent []bus.Message
 	fail error         // Write answers with it when set
 	pool *pgxpool.Pool // when set, a Write while a connection is held fails the test
 	t    *testing.T
@@ -620,11 +707,118 @@ type sender struct {
 	entered chan struct{}
 }
 
-func (s *sender) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (kgo.Message, error) {
+func TestWebhookChannelCreateAndRotateSecret(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+
+	created, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "webhook", Target: "https://hooks.example.com/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.SigningSecret == "" {
+		t.Fatal("expected signing_secret on create")
+	}
+
+	got, err := e.s.GetChannel(ctx, c, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SigningSecret != "" {
+		t.Fatalf("get leaked signing_secret: %q", got.SigningSecret)
+	}
+
+	list, err := e.s.ListChannels(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range list {
+		if ch.SigningSecret != "" {
+			t.Fatalf("list leaked signing_secret for %s", ch.ID)
+		}
+	}
+
+	if _, err := e.s.InviteMember(ctx, c, "viewer@example.com", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	viewer := e.signIn(t, "viewer@example.com")
+	if _, err := e.s.RotateChannelSecret(ctx, viewer, created.ID); code(err) != "forbidden" {
+		t.Fatalf("viewer rotate: %v", err)
+	}
+
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE channels SET health = 'verified', verified_once = true, verify_requested_at = now(), consecutive_failures = 3, failure_note = 'boom' WHERE id = $1`, created.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated, err := e.s.RotateChannelSecret(ctx, c, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.SigningSecret == "" {
+		t.Fatal("expected signing_secret on rotate")
+	}
+	if rotated.SigningSecret == created.SigningSecret {
+		t.Fatal("rotate returned same secret")
+	}
+	if rotated.Health != "unverified" {
+		t.Fatalf("rotate should reset verification: health=%q", rotated.Health)
+	}
+	var stored string
+	var health string
+	var verifiedOnce bool
+	var verifyRequestedAt *time.Time
+	if err := e.db.AsOrg(ctx, c.OrgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT secret, health, verified_once, verify_requested_at FROM channels WHERE id = $1`, created.ID).
+			Scan(&stored, &health, &verifiedOnce, &verifyRequestedAt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stored != rotated.SigningSecret {
+		t.Fatalf("stored secret not rotated: got %q want %q", stored, rotated.SigningSecret)
+	}
+	if stored == created.SigningSecret {
+		t.Fatal("stored secret unchanged after rotate")
+	}
+	if health != "unverified" || verifiedOnce || verifyRequestedAt != nil {
+		t.Fatalf("rotate should clear verification state: health=%q verified_once=%v verify_requested_at=%v", health, verifiedOnce, verifyRequestedAt)
+	}
+
+	supplied, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "webhook", Target: "https://hooks.example.com/supplied", Secret: "caller-supplied-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if supplied.SigningSecret != "caller-supplied-secret" {
+		t.Fatalf("caller-supplied secret not returned once: %q", supplied.SigningSecret)
+	}
+
+	email, err := e.s.CreateChannel(ctx, c, service.ChannelInput{Kind: "email", Target: "ops@example.com", Secret: "should-not-leak"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if email.SigningSecret != "" {
+		t.Fatalf("email channel should not return signing_secret: %q", email.SigningSecret)
+	}
+	if _, err := e.s.RotateChannelSecret(ctx, c, email.ID); code(err) != "bad_shape" {
+		t.Fatalf("rotate email: %v", err)
+	}
+	if _, err := e.s.RotateChannelSecret(ctx, c, "00000000-0000-0000-0000-000000000000"); code(err) != "not_found" {
+		t.Fatalf("rotate missing: %v", err)
+	}
+
+	other := e.withOrg(t, "other@example.com", "Other")
+	if _, err := e.s.RotateChannelSecret(ctx, other, created.ID); code(err) != "not_found" {
+		t.Fatalf("cross-org rotate: %v", err)
+	}
+}
+
+func (s *sender) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (bus.Message, error) {
 	return s.p.Message(ctx, event, key, requestID, data)
 }
 
-func (s *sender) Write(_ context.Context, msgs ...kgo.Message) error {
+func (s *sender) Write(_ context.Context, msgs ...bus.Message) error {
 	if s.pool != nil && s.pool.Stat().AcquiredConns() != 0 {
 		s.t.Errorf("kafka write while %d pooled connection(s) are held", s.pool.Stat().AcquiredConns())
 	}
@@ -735,4 +929,44 @@ func TestPublicStatusPage(t *testing.T) {
 
 func authUser(email string) auth.User {
 	return auth.User{Email: email, Name: strings.Split(email, "@")[0]}
+}
+
+// outboxHonoursContract checks every row a test left in the outbox against the
+// event contract, as the publisher will before sending it: a payload field the
+// schema doesn't know would otherwise park the row in production (#530's code).
+func outboxHonoursContract(t *testing.T, db *repository.DB) {
+	t.Helper()
+	contract, err := bus.LoadContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		event   string
+		payload []byte
+	}
+	var rows []row
+	if err := db.AsSystem(context.Background(), func(tx pgx.Tx) error {
+		// config.changed is rewritten at send time; parked rows count, since parking is the failure.
+		rs, err := tx.Query(context.Background(), `SELECT event, payload FROM outbox WHERE event <> $1`, bus.EventConfigChanged)
+		if err != nil {
+			return err
+		}
+		defer rs.Close()
+		for rs.Next() {
+			var r row
+			if err := rs.Scan(&r.event, &r.payload); err != nil {
+				return err
+			}
+			rows = append(rows, r)
+		}
+		return rs.Err()
+	}); err != nil {
+		t.Errorf("read outbox: %v", err)
+		return
+	}
+	for _, r := range rows {
+		if err := contract.Validate(r.event, r.payload); err != nil {
+			t.Errorf("outbox %s violates the contract: %v", r.event, err)
+		}
+	}
 }

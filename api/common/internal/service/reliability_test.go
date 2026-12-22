@@ -129,6 +129,13 @@ func TestOutboxParksAContractViolation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The one row that breaks the contract on purpose; runs before newEnv's outbox check.
+	t.Cleanup(func() {
+		_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM outbox WHERE request_id = 'req-1'`)
+			return err
+		})
+	})
 	contract, err := bus.LoadContract()
 	if err != nil {
 		t.Fatal(err)

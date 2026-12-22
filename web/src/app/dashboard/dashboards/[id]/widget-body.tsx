@@ -6,6 +6,7 @@
  * inside WidgetShell per design.md §8.2's closing note.
  */
 
+import { RequestError } from "@/components/ui/RequestError";
 import { Heatmap } from "@/components/ui/Heatmap";
 import { LogLine } from "@/components/ui/LogLine";
 import { QueryValue } from "@/components/ui/QueryValue";
@@ -20,7 +21,7 @@ import {
 } from "@/components/ui/TimeseriesPanel";
 import { TopList } from "@/components/ui/TopList";
 import type { Series, Widget } from "@/models";
-import { monitorPillStatus } from "@/controllers/monitors";
+import { monitorPillStatus } from "@/controllers/monitor-status";
 import { seriesToHeatmap, useWidgetData } from "@/controllers/widgets";
 
 function lastValue(series: Series | undefined): number {
@@ -61,6 +62,23 @@ export function WidgetBody({
   const data = useWidgetData(widget, vars);
   const ts = data.query?.data?.kind === "timeseries" ? data.query.data : null;
   const loading = data.query?.loading ?? false;
+
+  const failed = [
+    data.query,
+    data.logs,
+    data.slos,
+    data.monitors,
+    data.services,
+  ].find((r) => r?.error);
+  if (failed?.error) {
+    return (
+      <RequestError
+        error={failed.error}
+        onRetry={failed.reload}
+        what="this widget"
+      />
+    );
+  }
 
   switch (widget.type) {
     case "timeseries":

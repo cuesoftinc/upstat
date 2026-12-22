@@ -19,6 +19,9 @@ func TestJSONFallback(t *testing.T) {
 	mux.HandleFunc("GET /pattern", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(r.Pattern))
 	})
+	mux.HandleFunc("GET /things/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(r.PathValue("id")))
+	})
 	fallback := JSONFallback(mux)
 
 	t.Run("matched route passes through", func(t *testing.T) {
@@ -37,6 +40,14 @@ func TestJSONFallback(t *testing.T) {
 		fallback.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pattern", nil))
 		if got := rec.Body.String(); got != "GET /pattern" {
 			t.Errorf("r.Pattern = %q, want %q", got, "GET /pattern")
+		}
+	})
+
+	t.Run("matched route sees its path values", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		fallback.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/things/abc", nil))
+		if got := rec.Body.String(); got != "abc" {
+			t.Errorf("PathValue(id) = %q, want %q", got, "abc")
 		}
 	})
 

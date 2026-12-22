@@ -20,7 +20,7 @@ import uuid
 from datetime import UTC, datetime
 
 import bus
-from notifier.channels import LADDER, Sender
+from notifier.channels import LADDER, Outcome, Sender
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class Notifier:
 
     async def _handle(self, msg: dict) -> None:
         direction = direction_of(msg)
-        monitor = self._config.monitors.get(msg["monitor_id"]) or {"id": msg["monitor_id"], "name": msg["monitor_id"], "target": "",
+        monitor = await self._config.find("monitors", msg["monitor_id"]) or {"id": msg["monitor_id"], "name": msg["monitor_id"], "target": "",
                                                                    "org_id": msg["org_id"]}
         now = self._clock()
         if msg["to"] == "down":
@@ -214,7 +214,7 @@ class Notifier:
         subject, text, payload = self._compose(monitor, msg, direction, now)
         sent_any = False
         for channel_id in notify.get("channel_ids") or []:
-            channel = self._config.channels.get(channel_id)
+            channel = await self._config.find("channels", channel_id)
             if channel is None or channel.get("health") == "unverified":
                 continue
             delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:{msg['id']}:{rule['id']}:{channel_id}:{direction}"))
@@ -379,13 +379,23 @@ class Notifier:
     # ── channel verification and rule alerts ─────────────────────────────
 
     async def on_verify(self, msg: dict, request_id: str | None) -> None:
-        channel = self._config.channels.get(msg["channel_id"])
+        channel = await self._config.find("channels", msg["channel_id"])
         if channel is None:
             return
         delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:verify:{request_id or msg['requested_at']}"))
         payload = {"version": 1, "event": "channel.verify", "channel": {"id": channel["id"]}, "at": msg["requested_at"]}
-        outcome = await self._sender.deliver(channel, delivery_id, payload, "[Upstat] Verify this alert channel",
-                                             "This is a test from Upstat. If you received it, the channel works.")
+        if channel["kind"] == "email":
+            code = msg.get("code")
+            if not isinstance(code, str) or len(code) != 6 or not code.isdigit():
+                outcome = Outcome(False, 0, "verification code unavailable", retry=False)
+            else:
+                subject = "[Upstat] Verify your alert email"
+                text = f"Your Upstat email verification code is {code}. It expires in 15 minutes."
+                outcome = await self._sender.deliver(channel, delivery_id, payload, subject, text)
+        else:
+            subject = "[Upstat] Verify this alert channel"
+            text = "This is a test from Upstat. If you received it, the channel works."
+            outcome = await self._sender.deliver(channel, delivery_id, payload, subject, text)
         await self._publish(bus.DELIVERY, channel["id"], {
             "id": delivery_id, "org_id": msg["org_id"], "kind": "verify", "channel_id": channel["id"], "sev": "sev2",
             "message": "verification sent" if outcome.delivered else f"verification failed: {outcome.error}"[:1000],
@@ -411,7 +421,7 @@ class Notifier:
         text = f"{rule['name']} {verb}{shown}: {rule.get('query_string', '')}"
         tick = transition_id or int(now)
         for channel_id in notify.get("channel_ids") or []:
-            channel = self._config.channels.get(channel_id)
+            channel = await self._config.find("channels", channel_id)
             if channel is None or channel.get("health") == "unverified":
                 continue
             delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:rule:{rule['id']}:{channel_id}:{direction}:{tick}"))

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -17,9 +18,14 @@ import (
 type Config struct {
 	Port        string
 	DatabaseURL string
-	Kafka       bus.Config
-	Storage     store.Config
-	Redis       Redis
+	// BusDriver is BUS_DRIVER: DriverKafka (default; compose, Helm, self-host)
+	// or DriverPubSub (hosted on GCP). Kafka is read only for the first and
+	// PubSub only for the second; Wake only applies to the first.
+	BusDriver string
+	Kafka     bus.Config
+	PubSub    bus.PubSubConfig
+	Storage   store.Config
+	Redis     Redis
 
 	// Probes maps a region to its probe URL (PROBE_URLS: region=url,...).
 	Probes map[string]string
@@ -28,6 +34,9 @@ type Config struct {
 	QueryURL string
 	// InternalToken signs calls to api/query off Cloud Run (self-host).
 	InternalToken string
+	// VerificationSecret keys the HMAC digest of email-channel codes.
+	// Callers fall back to the auth session secret when it is empty.
+	VerificationSecret string
 	// OTLPEndpoint is the OpenTelemetry Collector that loads ClickHouse:
 	// common sends each check result there as an OTLP log (X-11).
 	OTLPEndpoint string
@@ -41,7 +50,8 @@ type Config struct {
 	ClickHouseQueryUser string
 
 	// Wake: the consumers to start after publishing for them; empty
-	// where services always run (compose, Helm).
+	// where services always run (compose, Helm), and always empty on the
+	// Pub/Sub driver, where a push wakes the consumer.
 	Wake Wake
 
 	MonitorCapPerOrg int
@@ -66,16 +76,16 @@ type Redis struct {
 	Prefix   string
 }
 
+// Bus drivers (BUS_DRIVER).
+const (
+	DriverKafka  = "kafka"
+	DriverPubSub = "pubsub"
+)
+
 func Load() (*Config, error) {
 	cfg := &Config{
 		Port:        envOr("PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
-		Kafka: bus.Config{
-			Brokers:  splitCSV(envOr("KAFKA_BROKERS", "localhost:9092")),
-			Username: os.Getenv("KAFKA_USERNAME"),
-			Password: os.Getenv("KAFKA_PASSWORD"),
-			SSLCA:    os.Getenv("KAFKA_SSL_CA"),
-		},
 		Storage: store.Config{
 			Driver:    envOr("STORAGE_DRIVER", "gcs"),
 			Bucket:    os.Getenv("STORAGE_BUCKET"),
@@ -93,23 +103,25 @@ func Load() (*Config, error) {
 			Password: os.Getenv("REDIS_PASSWORD"),
 			TLS:      strings.EqualFold(os.Getenv("REDIS_TLS"), "true"),
 			DB:       envInt("REDIS_DB", 0),
-			Prefix:   envOr("REDIS_KEY_PREFIX", "upstat:"),
+			Prefix:   keyPrefix(envOr("REDIS_KEY_PREFIX", "upstat:")),
 		},
 		Probes:              parseProbes(os.Getenv("PROBE_URLS")),
 		QueryURL:            strings.TrimRight(os.Getenv("QUERY_URL"), "/"),
 		InternalToken:       os.Getenv("INTERNAL_TOKEN"),
+		VerificationSecret:  os.Getenv("VERIFICATION_SECRET"),
 		OTLPEndpoint:        strings.TrimRight(os.Getenv("OTLP_LOADER_ENDPOINT"), "/"),
 		ClickHouseURL:       strings.TrimRight(os.Getenv("CLICKHOUSE_URL"), "/"),
 		ClickHouseUser:      envOr("CLICKHOUSE_MIGRATE_USER", "default"),
 		ClickHousePassword:  os.Getenv("CLICKHOUSE_MIGRATE_PASSWORD"),
 		ClickHouseQueryUser: envOr("CLICKHOUSE_QUERY_USER", "query_ro"),
-		Wake: Wake{
-			Analytics:     os.Getenv("WAKE_ANALYTICS_URL"),
-			Observability: os.Getenv("WAKE_OBSERVABILITY_URL"),
-			Query:         os.Getenv("WAKE_QUERY_URL"),
-		},
-		MonitorCapPerOrg: envInt("MONITOR_CAP_PER_ORG", 200),
-		SelfHost:         strings.EqualFold(os.Getenv("SELF_HOST"), "true"),
+		MonitorCapPerOrg:    envInt("MONITOR_CAP_PER_ORG", 200),
+		SelfHost:            strings.EqualFold(os.Getenv("SELF_HOST"), "true"),
+	}
+	if err := cfg.loadBus(); err != nil {
+		return nil, err
+	}
+	if cfg.VerificationSecret != "" && len(cfg.VerificationSecret) < minSecretLength {
+		return nil, errors.New("VERIFICATION_SECRET must be at least 32 characters when set")
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
@@ -118,6 +130,53 @@ func Load() (*Config, error) {
 		return nil, errors.New("STORAGE_BUCKET is required")
 	}
 	return cfg, nil
+}
+
+// loadBus reads the settings of the chosen bus driver and nothing of the
+// other: a Pub/Sub service needs no KAFKA_* or WAKE_*.
+func (c *Config) loadBus() error {
+	c.BusDriver = strings.ToLower(strings.TrimSpace(envOr("BUS_DRIVER", DriverKafka)))
+	switch c.BusDriver {
+	case DriverKafka:
+		c.Kafka = bus.Config{
+			Brokers:  splitCSV(envOr("KAFKA_BROKERS", "localhost:9092")),
+			Username: os.Getenv("KAFKA_USERNAME"),
+			Password: os.Getenv("KAFKA_PASSWORD"),
+			SSLCA:    os.Getenv("KAFKA_SSL_CA"),
+		}
+		c.Wake = Wake{
+			Analytics:     os.Getenv("WAKE_ANALYTICS_URL"),
+			Observability: os.Getenv("WAKE_OBSERVABILITY_URL"),
+			Query:         os.Getenv("WAKE_QUERY_URL"),
+		}
+	case DriverPubSub:
+		c.PubSub = bus.PubSubConfig{
+			Project:          envOr("PUBSUB_PROJECT", os.Getenv("GOOGLE_CLOUD_PROJECT")),
+			TopicRequests:    envOr("PUBSUB_TOPIC_REQUESTS", "upstat-requests"),
+			TopicResults:     envOr("PUBSUB_TOPIC_RESULTS", "upstat-results"),
+			PushAudience:     strings.TrimRight(strings.TrimSpace(os.Getenv("PUBSUB_PUSH_AUDIENCE")), "/"),
+			PushInvokerEmail: strings.TrimSpace(os.Getenv("PUBSUB_PUSH_INVOKER_EMAIL")),
+		}
+		switch {
+		case c.PubSub.Project == "":
+			return errors.New("BUS_DRIVER=pubsub needs PUBSUB_PROJECT (or GOOGLE_CLOUD_PROJECT)")
+		case c.PubSub.PushAudience == "":
+			return errors.New("BUS_DRIVER=pubsub needs PUBSUB_PUSH_AUDIENCE (this service's URL)")
+		case c.PubSub.PushInvokerEmail == "":
+			return errors.New("BUS_DRIVER=pubsub needs PUBSUB_PUSH_INVOKER_EMAIL (the push service account)")
+		}
+	default:
+		return fmt.Errorf("BUS_DRIVER must be %q or %q, got %q", DriverKafka, DriverPubSub, c.BusDriver)
+	}
+	return nil
+}
+
+// keyPrefix ends a non-empty Valkey key prefix with a colon; an empty one stays empty.
+func keyPrefix(p string) string {
+	if p == "" || strings.HasSuffix(p, ":") {
+		return p
+	}
+	return p + ":"
 }
 
 // parseProbes reads region=url pairs; a bare URL is region "local".
