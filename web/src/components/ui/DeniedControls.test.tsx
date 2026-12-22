@@ -75,7 +75,7 @@ describe("AlertChannelCard", () => {
     expect(onDelete).not.toHaveBeenCalled();
     // a disabled button swallows pointer events, so hover its wrapper
     await userEvent.hover(del.parentElement as HTMLElement);
-     expect(
+    expect(
       await screen.findByRole("tooltip", {}, { timeout: 3000 }),
     ).toHaveTextContent(REASON);
   });
