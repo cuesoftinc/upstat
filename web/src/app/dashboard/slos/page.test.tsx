@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/models";
 import type { Slo } from "@/models";
@@ -131,9 +131,7 @@ describe("SlosPage burn-rate monitors", () => {
 
     createRule.mockReset().mockResolvedValue({});
     fireEvent.click(screen.getByTestId("create-burn-rules"));
-    await waitFor(() =>
-      expect(screen.getByTestId("burn-rules-done")).toBeInTheDocument(),
-    );
+    expect(await screen.findByTestId("burn-rules-done")).toBeInTheDocument();
     expect(createRule).toHaveBeenCalledTimes(1);
     expect(createRule.mock.calls[0][0].thresholds.window).toBe("24h");
     expect(screen.queryByTestId("create-burn-rules")).not.toBeInTheDocument();
@@ -145,9 +143,7 @@ describe("SlosPage burn-rate monitors", () => {
     render(<SlosPage />);
 
     fireEvent.click(screen.getByTestId("create-burn-rules"));
-    await waitFor(() =>
-      expect(screen.getByTestId("burn-rules-done")).toBeInTheDocument(),
-    );
+    expect(await screen.findByTestId("burn-rules-done")).toBeInTheDocument();
     expect(createRule).toHaveBeenCalledTimes(1);
     expect(createRule.mock.calls[0][0].thresholds.window).toBe("24h");
   });
