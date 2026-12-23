@@ -16,7 +16,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   return {
-    title: `${slug} status — Upstat`,
+    title: `${slug} status`,
     description: `Live service status, uptime history and incident reports for ${slug}.`,
   };
 }
