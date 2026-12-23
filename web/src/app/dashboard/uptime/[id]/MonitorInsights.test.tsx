@@ -32,6 +32,34 @@ it("renders the API summary, narrative and recommendation for the selected monit
   );
 });
 
+it("dates each insight, shows its severity and links to a latency monitor", async () => {
+  const insight = resetDb().monitorInsights[0];
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json([
+      { ...insight, severity: "high", generated_at: "2026-11-24T08:05:00Z" },
+      {
+        ...insight,
+        id: "older",
+        severity: "low",
+        generated_at: "2026-10-02T21:30:00Z",
+      },
+    ]),
+  );
+
+  render(<MonitorInsights monitorId="mon_homepage" />);
+
+  expect(await screen.findByText("Severity: high")).toBeVisible();
+  expect(screen.getByText("Severity: low")).toBeVisible();
+  expect(screen.getByText("24 Nov 2026, 08:05 UTC")).toHaveAttribute(
+    "datetime",
+    "2026-11-24T08:05:00Z",
+  );
+  expect(screen.getByText("2 Oct 2026, 21:30 UTC")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: /create a latency monitor/i }),
+  ).toHaveAttribute("href", "/dashboard/monitors/new?signal=trace");
+});
+
 it.each([[], null])(
   "shows an empty state for an empty API response (%s)",
   async (data) => {
@@ -71,6 +99,7 @@ it("keeps the loading state until the API completes", async () => {
   );
   render(<MonitorInsights monitorId="mon_homepage" />);
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(screen.getByRole("status")).toHaveTextContent("Loading insights");
   expect(
     screen.queryByText("No insights yet for this monitor."),
   ).not.toBeInTheDocument();
@@ -78,4 +107,5 @@ it("keeps the loading state until the API completes", async () => {
   expect(
     await screen.findByText("No insights yet for this monitor."),
   ).toBeVisible();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
