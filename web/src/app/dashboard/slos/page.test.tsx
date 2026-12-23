@@ -1,11 +1,24 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/models";
+import type { Slo } from "@/models";
 
-const { reload, ctrl } = vi.hoisted(() => ({
+const { reload, ctrl, createRule } = vi.hoisted(() => ({
   reload: vi.fn(),
   ctrl: { current: {} as Record<string, unknown> },
+  createRule: vi.fn(),
 }));
+// burn-rule creation goes through the alerts repository; keep the real
+// controller helper and record what it sends
+vi.mock("@/models/repositories", async () => {
+  const actual = await vi.importActual<typeof import("@/models/repositories")>(
+    "@/models/repositories",
+  );
+  return {
+    ...actual,
+    alertsRepo: { ...actual.alertsRepo, createRule },
+  };
+});
 vi.mock("@/controllers/slos", async () => {
   const actual =
     await vi.importActual<typeof import("@/controllers/slos")>(
@@ -30,6 +43,7 @@ vi.mock("@/controllers/monitors", async () => {
 });
 
 import SlosPage from "./page";
+import { createBurnRules } from "@/controllers/slos";
 
 function state(error: Error | null) {
   ctrl.current = {
@@ -38,8 +52,109 @@ function state(error: Error | null) {
     error,
     reload,
     create: vi.fn(),
+    createBurnRules,
+    rules: { data: null, loading: false, error: null, reload },
   };
 }
+
+const slo: Slo = {
+  id: "slo_1",
+  org_id: "org_1",
+  name: "Checkout availability",
+  sli_source: "check",
+  target: 99.9,
+  window: "30d",
+  current: 99.93,
+  budget_remaining_pct: 80,
+  burn_rate: 0.4,
+  state: "healthy",
+};
+
+function burnRule(window: string) {
+  return {
+    id: `r_${window}`,
+    org_id: "org_1",
+    name: `rule ${window}`,
+    signal: "slo_burn",
+    query: { v: 1, filters: { op: "and", terms: [] }, agg: [], step: "auto" },
+    query_string: "slo_1",
+    thresholds: { warn: null, crit: 1, window },
+    notify: {
+      channel_ids: [],
+      cooldown_minutes: 30,
+      renotify_minutes: 0,
+      mute_windows: [],
+    },
+    state: "ok",
+    last_triggered_at: null,
+  };
+}
+
+function withSlo(rules: { data: unknown; loading: boolean }) {
+  ctrl.current = {
+    data: [slo],
+    loading: false,
+    error: null,
+    reload,
+    create: vi.fn(),
+    createBurnRules,
+    rules: { error: null, reload, ...rules },
+  };
+}
+
+describe("SlosPage burn-rate monitors", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("keeps the button disabled until the existing rules have loaded", () => {
+    withSlo({ data: null, loading: true });
+    render(<SlosPage />);
+    expect(screen.getByTestId("create-burn-rules")).toBeDisabled();
+  });
+
+  it("after the slow rule fails, keeps the button and creates only the slow rule on retry", async () => {
+    withSlo({ data: [], loading: false });
+    createRule
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error("quota reached"));
+    render(<SlosPage />);
+
+    fireEvent.click(screen.getByTestId("create-burn-rules"));
+    expect(
+      await screen.findByText(/Could not create the slow burn monitor/),
+    ).toHaveTextContent("The fast burn monitor was created");
+    const button = screen.getByTestId("create-burn-rules");
+    expect(button).toBeEnabled();
+    expect(screen.queryByTestId("burn-rules-done")).not.toBeInTheDocument();
+    expect(createRule).toHaveBeenCalledTimes(2);
+
+    createRule.mockReset().mockResolvedValue({});
+    fireEvent.click(screen.getByTestId("create-burn-rules"));
+    expect(await screen.findByTestId("burn-rules-done")).toBeInTheDocument();
+    expect(createRule).toHaveBeenCalledTimes(1);
+    expect(createRule.mock.calls[0][0].thresholds.window).toBe("24h");
+    expect(screen.queryByTestId("create-burn-rules")).not.toBeInTheDocument();
+  });
+
+  it("after a page reload, creates only the window missing from the loaded rules", async () => {
+    withSlo({ data: [burnRule("2h")], loading: false });
+    createRule.mockResolvedValue({});
+    render(<SlosPage />);
+
+    fireEvent.click(screen.getByTestId("create-burn-rules"));
+    expect(await screen.findByTestId("burn-rules-done")).toBeInTheDocument();
+    expect(createRule).toHaveBeenCalledTimes(1);
+    expect(createRule.mock.calls[0][0].thresholds.window).toBe("24h");
+  });
+
+  it("offers no button when both windows already exist", () => {
+    withSlo({ data: [burnRule("2h"), burnRule("24h")], loading: false });
+    render(<SlosPage />);
+    expect(screen.getByTestId("burn-rules-done")).toBeInTheDocument();
+    expect(screen.queryByTestId("create-burn-rules")).not.toBeInTheDocument();
+  });
+});
 
 describe("SlosPage load failure", () => {
   beforeEach(() => {
