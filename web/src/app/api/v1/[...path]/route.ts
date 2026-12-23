@@ -16,7 +16,8 @@ import { serverEnv } from "@/config/env";
 
 export const dynamic = "force-dynamic";
 
-const QUERY_ROOTS = new Set([
+/** Telemetry-read roots this proxy sends to api/query. Canonical copy: contracts/query-roots.json at the repo root; route.test.ts guards parity. */
+export const QUERY_ROOTS = new Set([
   "query",
   "logs",
   "traces",

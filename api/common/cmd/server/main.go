@@ -31,6 +31,7 @@ import (
 	"github.com/cuesoftinc/upstat/api/common/internal/jobs"
 	"github.com/cuesoftinc/upstat/api/common/internal/outbox"
 	"github.com/cuesoftinc/upstat/api/common/internal/pubsubpush"
+	"github.com/cuesoftinc/upstat/api/common/internal/queryproxy"
 	"github.com/cuesoftinc/upstat/api/common/internal/ratelimit"
 	"github.com/cuesoftinc/upstat/api/common/internal/repository"
 	"github.com/cuesoftinc/upstat/api/common/internal/service"
@@ -254,6 +255,10 @@ func run() error {
 	if settle {
 		app = flushBeforeResponse(app, flushOutbox(publisher))
 	}
+	// The API host is common, but the telemetry reads live in api/query:
+	// forward those roots untouched (§6.5, §7.1), everything else is ours.
+	// Outside the outbox flush: forwarded reads create no outbox rows here.
+	app = queryproxy.New(cfg.QueryURL, app)
 	root := httpx.CORS(authCfg.IsAllowedOrigin, true, h2c.NewHandler(app, &http2.Server{}))
 	srv := &http.Server{Addr: ":" + cfg.Port, Handler: root, ReadHeaderTimeout: 10 * time.Second}
 

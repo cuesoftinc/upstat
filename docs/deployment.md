@@ -11,7 +11,7 @@
 | Surface | Runs on | Called by |
 | --- | --- | --- |
 | `api/common` (Go, HTTP/h2c) | Cloud Run `upstat-api-common` (HTTP/2 enabled). Runs the Postgres and ClickHouse migrations on start, owns the outbox and consumes `cuelabs.results` | web proxy, Cloud Scheduler |
-| `api/query` (Go, ClickHouse reads) | Cloud Run `upstat-api-query`. Public `/v1/*` reads for signed-in users, `/internal/v1/*` for services | web proxy, common, analytics |
+| `api/query` (Go, ClickHouse reads) | Cloud Run `upstat-api-query`. Public `/v1/*` reads for signed-in users, `/internal/v1/*` for services. At the API host, user reads arrive forwarded untouched by common (`QUERY_URL`, S-15), with common as the sole CORS point | web proxy, common (forwarding at the API host, internal reads), analytics |
 | `api/observability` (NestJS ingest gateway) | Cloud Run `upstat-api-observability` (OTLP/HTTP and `/v1/events`) and `upstat-api-observability-grpc` (OTLP/gRPC), one image | public (ingest keys) |
 | `api/analytics` (Python: evaluator, notifier, rules, SLOs, insights) | Cloud Run `upstat-api-analytics`, authenticated only. Consumes `cuelabs.requests` and `cuelabs.results` | Cloud Scheduler, wake calls |
 | `functions/probe` (Python, pycurl) | Cloud Run services `upstat-probe-us-central1` and `upstat-probe-us-east4`, private (S-5) | common |
