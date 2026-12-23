@@ -1,11 +1,12 @@
 // Package outbox publishes rows written by business transactions (§6.8).
 // Every instance publishes; a short lease keeps them off each other's rows,
-// and a row is marked published only after Kafka acknowledged it. A row that
+// and a row is marked published only after the bus (Kafka or Pub/Sub)
+// acknowledged it. A row that
 // can never be sent is parked as failed, never marked published. A
 // config.changed row is special: the publisher first rewrites that kind's
 // snapshot from Postgres, under a per-kind lease so a slower publisher cannot
 // overwrite a newer snapshot, so the message always points at the latest
-// state. No connection is held while it writes to storage or Kafka. After a
+// state. No connection is held while it writes to storage or the bus. After a
 // batch it wakes the services that consume what it sent.
 package outbox
 
@@ -20,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	kgo "github.com/segmentio/kafka-go"
 
 	"github.com/cuesoftinc/upstat/api/common/internal/repository"
 	"github.com/cuesoftinc/upstat/api/common/pkg/bus"
@@ -62,8 +62,8 @@ func (g *gate) release() { <-g.ch }
 
 // Sender is the slice of the producer the publisher needs.
 type Sender interface {
-	Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (kgo.Message, error)
-	Write(ctx context.Context, msgs ...kgo.Message) error
+	Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (bus.Message, error)
+	Write(ctx context.Context, msgs ...bus.Message) error
 }
 
 type Publisher struct {
@@ -73,7 +73,8 @@ type Publisher struct {
 	Interval time.Duration
 	Now      func() time.Time
 	// Wake is called with each event a batch published, and returns once the
-	// services that consume it have answered.
+	// services that consume it have answered; nil on the Pub/Sub driver, where
+	// a push wakes the consumer.
 	Wake    func(ctx context.Context, event string)
 	healthy bool
 	// mu runs one batch at a time in this process, holding no connection while
@@ -117,7 +118,7 @@ func (p *Publisher) PublishBatch(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for event, count := range sent {
-		slog.Info("published to Kafka", "step", "outbox", "event", event, "topic", bus.TopicFor[event], "messages", count)
+		slog.Info("published to the bus", "step", "outbox", "event", event, "topic", bus.TopicFor[event], "messages", count)
 		if p.Wake != nil {
 			p.Wake(ctx, event)
 		}
@@ -349,7 +350,7 @@ func (p *Publisher) send(ctx context.Context, rows []repository.OutboxRow, snaps
 		}
 		skipped[kind] = !ok
 	}
-	msgs := make([]kgo.Message, 0, len(rows))
+	msgs := make([]bus.Message, 0, len(rows))
 	rewritten := map[string]bool{}
 	for _, row := range rows {
 		payload := row.Payload

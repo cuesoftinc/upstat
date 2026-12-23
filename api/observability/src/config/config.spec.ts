@@ -15,7 +15,6 @@ describe("loadConfig redis prefix", () => {
   const base = {
     STORAGE_BUCKET: "b",
     STORAGE_PREFIX: "upstat/test",
-    KAFKA_BROKERS: "localhost:9092",
     OTLP_LOADER_ENDPOINT: "http://collector:4318",
   } as NodeJS.ProcessEnv;
 

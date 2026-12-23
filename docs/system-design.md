@@ -331,7 +331,7 @@ with an example per event, and every payload travels by pointer.
 
 | Event | Lane | Key | Producer → consumers |
 | --- | --- | --- | --- |
-| `upstat.config.changed` | `cuelabs.requests` | config kind | common (outbox) → observability, query, analytics (reload the snapshot) |
+| `upstat.config.changed` | `cuelabs.requests` | config kind | common (outbox) → analytics (reloads the snapshot; query and observability reread by age, §6.8) |
 | `upstat.synthetics.result` | `cuelabs.requests` | monitor id | common (relaying probe responses) → analytics |
 | `upstat.alerting.verify_requested` | `cuelabs.requests` | channel id | common → analytics (sends the test) |
 | `upstat.monitor.transition` | `cuelabs.results` | monitor id | analytics → common, analytics (notifier, insights) |
@@ -343,6 +343,32 @@ with an example per event, and every payload travels by pointer.
 At the expected scale (one result per region per monitor per minute, a
 handful of decisions) this stays far inside the shared service's
 250 KiB/s: each message is a few hundred bytes of pointer.
+
+**Two drivers (D4, owner ruling 21 Dec 2026).** `BUS_DRIVER` picks the bus in
+common and analytics. `kafka` (the default) is the table above and runs in
+compose and Helm, so self-host keeps Kafka. `pubsub` runs hosted on GCP: the
+two lanes become the topics `upstat-requests` and `upstat-results`, and every
+consumer is a **push subscription** to `POST /internal/pubsub` with a Google
+OIDC token (audience = the service URL, email = the product's push account).
+The envelope, claim-check and JSON Schemas are unchanged. Messages carry the
+attributes `type`, `request_id` and `schema_version`, and the ordering key is
+the Kafka key above. Subscriptions:
+
+| Subscription | Topic | Types | Ordering |
+| --- | --- | --- | --- |
+| `upstat-analytics-requests` | `upstat-requests` | `synthetics.result`, `alerting.verify_requested`, `config.changed` | by key (monitor or channel id) |
+| `upstat-analytics-results` | `upstat-results` | `monitor.transition` | by monitor id |
+| `upstat-common-results` | `upstat-results` | all five results types (no filter) | by key, as on Kafka (incident, rule, SLO and channel-failure updates depend on it) |
+
+A push handler runs the same per-message routine as the Kafka consumer and
+answers 2xx wherever Kafka would commit the offset (handled, recorded as
+failed, contract violation, not ours); 5xx only when it would not. After 5
+deliveries a message goes to `upstat-dead-letter`. Analytics stays at
+`concurrency: 1`, `maxInstances: 1`, because its Valkey state updates are not
+locked. In `pubsub` mode there is no settle drain, no wake call and no
+`KAFKA_*`; Cloud Scheduler calls analytics `/internal/jobs/evaluate` and
+`/internal/jobs/insights` every minute instead. The deviation from the
+CueLABS Kafka standard is recorded as EX-2 in `.cuelabs/project.yaml`.
 
 ---
 
@@ -564,10 +590,11 @@ leased while it is held), the mark is retried at once, a lease that lapses
 retries the batch, the services are woken after the batch lock is let go, and a burst of writes yields one rewrite per
 batch. Consumers load every kind they need on start, reload one on the
 event, and ignore an older version. common writes every snapshot on start,
-so a fresh deployment's readers find one. The event reaches one instance
-per consumer group, so every instance also rereads a snapshot older than
-30 s on its next lookup: a new or revoked key reaches every gateway and
-query instance within 30 s.
+so a fresh deployment's readers find one. Only analytics consumes the
+event. Query and observability have no consumer (owner ruling, 21 Dec
+2026): every instance rereads a snapshot older than 30 s on its next
+lookup, so a new or revoked key reaches every gateway and query instance
+within 30 s.
 
 ---
 
@@ -722,7 +749,8 @@ external endpoints or opt-in subcharts.
 
 ### 10.3 Environment variables (names only)
 
-Shared: `KAFKA_BROKERS/USERNAME/PASSWORD/SSL_CA` · `STORAGE_DRIVER/BUCKET/PREFIX/ENDPOINT/ACCESS_KEY/SECRET_KEY/USE_SSL` ·
+Shared: `BUS_DRIVER` (`kafka` | `pubsub`) · `KAFKA_BROKERS/USERNAME/PASSWORD/SSL_CA` (kafka) ·
+`PUBSUB_PROJECT` · `PUBSUB_TOPIC_REQUESTS/RESULTS` · `PUBSUB_PUSH_AUDIENCE/INVOKER_EMAIL` (pubsub, common and analytics) · `STORAGE_DRIVER/BUCKET/PREFIX/ENDPOINT/ACCESS_KEY/SECRET_KEY/USE_SSL` ·
 `REDIS_HOST/PORT/USERNAME/PASSWORD/TLS/DB/KEY_PREFIX` · `INTERNAL_TOKEN` (off Cloud Run) · `WAKE_<TARGET>_URL`.
 
 - **common:** `DATABASE_URL` · `CLICKHOUSE_URL` + `CLICKHOUSE_MIGRATE_USER/PASSWORD` + `CLICKHOUSE_QUERY_USER` (named by the row policies) · `JWT_SECRET` · `SESSION_SECRET` ·

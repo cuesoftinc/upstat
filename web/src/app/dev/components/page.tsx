@@ -6,7 +6,7 @@ import { ComponentGallery } from "./gallery";
 // component in its variants, dark then light. Hidden from production
 // builds unless TEST_MODE (sandbox deployments run TEST_MODE, so the
 // gallery stays visible there by design by design).
-export const metadata = { title: "Component gallery — Upstat dev" };
+export const metadata = { title: "Component gallery" };
 
 export default function DevComponentsPage() {
   // both flags inline at build time (NEXT_PUBLIC_*, setup.md)

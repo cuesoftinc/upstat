@@ -1,6 +1,7 @@
 // Command server is api/common: the control-plane HTTP API, the check
-// scheduler and relay, the outbox publisher and the Kafka consumers that
-// persist analytics' decisions, in one process (system-design.md §4). In
+// scheduler and relay, the outbox publisher and the consumer that persists
+// analytics' decisions (a Kafka group, or with BUS_DRIVER=pubsub a push
+// route), in one process (system-design.md §4). In
 // cloud it scales to zero: Cloud Scheduler calls
 // POST /internal/jobs/run-checks every minute, and whatever publishes for
 // it wakes it (shared messaging contract, "Scale to zero").
@@ -30,6 +31,7 @@ import (
 	"github.com/cuesoftinc/upstat/api/common/internal/jobs"
 	"github.com/cuesoftinc/upstat/api/common/internal/outbox"
 	"github.com/cuesoftinc/upstat/api/common/internal/queryproxy"
+	"github.com/cuesoftinc/upstat/api/common/internal/pubsubpush"
 	"github.com/cuesoftinc/upstat/api/common/internal/ratelimit"
 	"github.com/cuesoftinc/upstat/api/common/internal/repository"
 	"github.com/cuesoftinc/upstat/api/common/internal/service"
@@ -114,7 +116,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	producer, err := bus.NewProducer(cfg.Kafka, contract, blobs)
+	pubsubBus := cfg.BusDriver == config.DriverPubSub
+	var producer *bus.Producer
+	if pubsubBus {
+		producer, err = bus.NewPubSubProducer(ctx, cfg.PubSub, contract, blobs)
+	} else {
+		producer, err = bus.NewProducer(cfg.Kafka, contract, blobs)
+	}
 	if err != nil {
 		return err
 	}
@@ -138,64 +146,100 @@ func run() error {
 	states, closeStates := cache.NewStateStore(redisOpts, cfg.Redis.Prefix)
 	defer closeStates() //nolint:errcheck // shutdown
 
-	waker := wake.New(signer)
-	waker.Token = cfg.InternalToken
-	publisher := &outbox.Publisher{DB: db, Producer: producer, Store: blobs, Interval: time.Second, Now: time.Now,
-		Wake: func(ctx context.Context, event string) {
+	publisher := &outbox.Publisher{DB: db, Producer: producer, Store: blobs, Interval: time.Second, Now: time.Now}
+	// The Kafka driver wakes the consumers after publishing and settles
+	// analytics every pass; on Pub/Sub a push wakes the consumer, so neither
+	// exists there.
+	var waker *wake.Waker
+	if !pubsubBus {
+		waker = wake.New(signer)
+		waker.Token = cfg.InternalToken
+		publisher.Wake = func(ctx context.Context, event string) {
 			switch event {
 			case bus.EventConfigChanged:
 				waker.Wake(ctx, event, cfg.Wake.Analytics, cfg.Wake.Observability, cfg.Wake.Query)
 			default: // synthetics.result, verify_requested
 				waker.Wake(ctx, event, cfg.Wake.Analytics)
 			}
-		}}
+		}
+	}
 
-	consumer, err := bus.NewConsumer(cfg.Kafka, "upstat-common", bus.TopicResults, map[string]bus.Handler{
+	handlers := map[string]bus.Handler{
 		bus.EventTransition:    s.OnTransition,
 		bus.EventDelivery:      s.OnDelivery,
 		bus.EventRuleEvaluated: s.OnRuleEvaluated,
 		bus.EventSLOEvaluated:  s.OnSLOEvaluated,
 		bus.EventInsight:       s.OnInsight,
-	}, map[string]bus.Failure{
+	}
+	failures := map[string]bus.Failure{
 		bus.EventTransition: service.LogFailure(bus.EventTransition),
 		bus.EventDelivery:   service.LogFailure(bus.EventDelivery),
-	}, contract, blobs)
-	if err != nil {
-		return err
 	}
-	consumer.OnFailure(s.RecordFailure)
-	// The limiter fails open and the consumer retries its own connect; waiting keeps the first request from landing before both are reachable.
-	if err := wait.Wait(ctx,
-		startup.Dep{Name: "redis", Ping: limiter.Ping},
-		startup.Dep{Name: "kafka", Ping: consumer.Ping},
-	); err != nil {
-		return err
+	// handling is the per-message routine either driver feeds: the Kafka
+	// consumer's group loop, or the push route.
+	var (
+		handling bus.Handling
+		consumer *bus.Consumer
+		ready    = func() bool { return true }
+	)
+	if pubsubBus {
+		router := bus.NewRouter(bus.TopicResults, handlers, failures, contract, blobs)
+		router.OnFailure(s.RecordFailure)
+		handling = router
+		// The limiter fails open; waiting keeps the first request from landing before it is reachable.
+		if err := wait.Wait(ctx, startup.Dep{Name: "redis", Ping: limiter.Ping}); err != nil {
+			return err
+		}
+	} else {
+		consumer, err = bus.NewConsumer(cfg.Kafka, "upstat-common", bus.TopicResults, handlers, failures, contract, blobs)
+		if err != nil {
+			return err
+		}
+		consumer.OnFailure(s.RecordFailure)
+		handling, ready = consumer, consumer.Running
+		// The limiter fails open and the consumer retries its own connect; waiting keeps the first request from landing before both are reachable.
+		if err := wait.Wait(ctx,
+			startup.Dep{Name: "redis", Ping: limiter.Ping},
+			startup.Dep{Name: "kafka", Ping: consumer.Ping},
+		); err != nil {
+			return err
+		}
 	}
 
 	// Cloud Run bills CPU per request (S-14): background work stalls once a
 	// request is answered. So a write publishes its outbox rows before it
-	// answers, and each run-checks pass settles analytics (it evaluates and
-	// handles every result) and then waits until common has handled the
-	// transitions analytics sent back. Compose and Helm run every service
-	// all the time and leave WAKE_ANALYTICS_URL unset.
+	// answers, and (Kafka driver) each run-checks pass settles analytics (it
+	// evaluates and handles every result) and then waits until common has
+	// handled the transitions analytics sent back. Compose and Helm run every
+	// service all the time and leave WAKE_ANALYTICS_URL unset.
 	settle := onCloudRun || cfg.Wake.Analytics != ""
-	runChecks := runnerFunc(pass{
+	if pubsubBus {
+		settle = onCloudRun
+	}
+	runPass := pass{
 		checks: s.RunChecks,
 		retry: func(ctx context.Context) {
-			if _, err := s.RetryFailures(ctx, consumer.Replay); err != nil {
+			if _, err := s.RetryFailures(ctx, handling.Replay); err != nil {
 				slog.WarnContext(ctx, "retrying failed messages stopped; the next pass continues", "error", err)
 			}
 		},
-		flush:    flushOutbox(publisher),
-		settle:   func(ctx context.Context) error { return waker.Settle(ctx, cfg.Wake.Analytics, "run-checks") },
-		caughtUp: func(ctx context.Context) error { return consumer.WaitCaughtUp(ctx, 20*time.Second) },
-		settles:  settle,
-	}.run)
+		flush:   flushOutbox(publisher),
+		settles: settle,
+	}
+	if !pubsubBus {
+		runPass.settle = func(ctx context.Context) error { return waker.Settle(ctx, cfg.Wake.Analytics, "run-checks") }
+		runPass.caughtUp = func(ctx context.Context) error { return consumer.WaitCaughtUp(ctx, 20*time.Second) }
+	}
+	runChecks := runnerFunc(runPass.run)
 
 	mux := http.NewServeMux()
-	registerProbes(mux, db.Ping, consumer.Running)
+	registerProbes(mux, db.Ping, ready)
 	mux.Handle(jobs.Path, jobs.Handler{Verifier: jobs.GoogleVerifier{}, Checks: runChecks,
 		Jobs: map[string]func(context.Context) error{jobs.PruneJob: s.Prune}})
+	if pubsubBus {
+		mux.Handle("POST /internal/pubsub", pubsubpush.Handler{Verifier: jobs.GoogleVerifier{}, Audience: cfg.PubSub.PushAudience,
+			InvokerEmail: cfg.PubSub.PushInvokerEmail, Route: handling, Shutdown: ctx})
+	}
 	handler.NewAuthHandler(authCfg, states,
 		auth.NewGoogleSSO(authCfg.GoogleClientID, authCfg.GoogleClientSecret, authCfg.GoogleRedirectURI),
 		auth.NewHandoffService(service.Handoffs{S: s}, authCfg.SessionSecret, session.GenerateSessionToken),
@@ -224,7 +268,9 @@ func run() error {
 		// the request path and inside each run-checks pass.
 		g.Go(func() error { publisher.Run(gctx); return nil })
 	}
-	g.Go(func() error { return consumer.Run(gctx) })
+	if consumer != nil {
+		g.Go(func() error { return consumer.Run(gctx) })
+	}
 	if config.WorkerEnabled() {
 		// Local runs only: Cloud Run drives checks from Cloud Scheduler.
 		g.Go(func() error {

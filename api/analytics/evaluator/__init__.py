@@ -50,7 +50,7 @@ class Evaluator:
         await self._state.put(f"mon:{monitor_id}", asdict(st))
 
     async def on_result(self, msg: dict, request_id: str | None) -> None:
-        monitor = self._config.monitors.get(msg["monitor_id"])
+        monitor = await self._config.find("monitors", msg["monitor_id"])
         if monitor is None or not monitor.get("active", True):
             return  # deleted or paused since the check ran
         scheduled = parse_ts(msg["scheduled_at"])

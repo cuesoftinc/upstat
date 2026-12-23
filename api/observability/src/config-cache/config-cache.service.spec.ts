@@ -37,6 +37,15 @@ const lookup = (cache: ConfigCacheService, plain: string, now: number) =>
   cache.lookupFresh(plain, "ingestion_token", ["otlp"], now);
 
 describe("ConfigCacheService", () => {
+  it("loads the snapshots on module init, so readiness needs no consumer", async () => {
+    const { snapshots, cache } = setup();
+    snapshots.set("ingest_keys", { version: 1, items: [key("a", "uk_a")] });
+    expect(cache.loaded).toBe(false);
+    await cache.onModuleInit();
+    expect(cache.loaded).toBe(true);
+    expect(await lookup(cache, "uk_a", Date.now())).toMatchObject({ id: "a" });
+  });
+
   it("serves a hit from memory inside the max age, then rechecks", async () => {
     const { snapshots, cache, reads } = setup();
     snapshots.set("ingest_keys", { version: 1, items: [key("a", "uk_a")] });

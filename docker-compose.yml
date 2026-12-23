@@ -12,6 +12,8 @@
 #   probe          Python, the check function                      :8090
 #   web            Next.js                                         :3000
 x-bus: &bus
+  # Self-host keeps Kafka; hosted GCP runs Google Pub/Sub (BUS_DRIVER=pubsub, D4, .cuelabs EX-2).
+  BUS_DRIVER: ${BUS_DRIVER:-kafka}
   KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
   KAFKA_USERNAME: ${KAFKA_USERNAME:-}
   KAFKA_PASSWORD: ${KAFKA_PASSWORD:-}

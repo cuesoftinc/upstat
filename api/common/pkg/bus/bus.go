@@ -1,9 +1,15 @@
-// Package bus is the Kafka transport on the CueLABS shared message bus
+// Package bus is the transport on the CueLABS shared message bus
 // (decisions.md X-11): event names and lanes, the envelope with its
 // claim-check (every payload goes by data_ref, system-design.md §5.4), a
-// producer for the outbox, and consumers that commit after their handler
-// succeeds, or after a few failed attempts once the failure is recorded
-// (never block a partition: the lanes are shared).
+// producer for the outbox, and the per-message routine that commits after
+// its handler succeeds, or after a few failed attempts once the failure is
+// recorded (never block a partition: the lanes are shared).
+//
+// BUS_DRIVER picks the driver behind one seam. Producer side: a Writer
+// (Kafka's kafka-go writer, or Pub/Sub's publisher). Consumer side: the
+// Router, which handles one message; the Kafka Consumer feeds it from a
+// group, and the Pub/Sub driver feeds it from an HTTP push (see
+// internal/pubsubpush).
 package bus
 
 import (
@@ -121,64 +127,96 @@ func dialer(cfg Config) (*kgo.Dialer, *kgo.Transport, error) {
 	return d, t, nil
 }
 
+// Message is one envelope addressed to a lane, whichever driver sends it.
+// Topic is the lane (TopicFor); the Pub/Sub driver maps it to its topic.
+type Message struct {
+	Topic         string
+	Key           string // Kafka message key; Pub/Sub ordering key
+	Value         []byte // the envelope JSON
+	Type          string // envelope type
+	RequestID     string
+	SchemaVersion string // envelope version
+}
+
+// Writer is the producer side of the driver seam: send the messages and
+// return only once the broker has acknowledged all of them.
+type Writer interface {
+	Write(ctx context.Context, msgs ...Message) error
+	Close() error
+}
+
 // Producer publishes envelopes; only the outbox publisher uses it.
 type Producer struct {
-	writer   *kgo.Writer
+	out      Writer
 	contract *Contract
 	blobs    Blobs
 }
 
+// NewProducer is the Kafka producer (BUS_DRIVER=kafka).
 func NewProducer(cfg Config, contract *Contract, blobs Blobs) (*Producer, error) {
 	_, transport, err := dialer(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &Producer{
-		writer: &kgo.Writer{
+		out: kafkaWriter{&kgo.Writer{
 			Addr:         kgo.TCP(cfg.Brokers...),
 			Balancer:     &kgo.Hash{},
 			RequiredAcks: kgo.RequireAll,
 			Transport:    transport,
 			BatchTimeout: 20 * time.Millisecond,
-		},
+		}},
 		contract: contract,
 		blobs:    blobs,
 	}, nil
 }
 
-func (p *Producer) Close() error { return p.writer.Close() }
+func (p *Producer) Close() error { return p.out.Close() }
+
+// kafkaWriter is the Kafka driver of Writer.
+type kafkaWriter struct{ w *kgo.Writer }
+
+func (k kafkaWriter) Write(ctx context.Context, msgs ...Message) error {
+	out := make([]kgo.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = kgo.Message{Topic: m.Topic, Key: []byte(m.Key), Value: m.Value}
+	}
+	return k.w.WriteMessages(ctx, out...)
+}
+
+func (k kafkaWriter) Close() error { return k.w.Close() }
 
 // Message builds a validated envelope for an event, addressed to its lane.
 // The data goes to compute/ in storage and the message carries the pointer:
 // every product can read the lanes. requestID is the piece of work the
 // message belongs to, kept on re-send.
-func (p *Producer) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (kgo.Message, error) {
+func (p *Producer) Message(ctx context.Context, event, key, requestID string, data json.RawMessage) (Message, error) {
 	topic, ok := TopicFor[event]
 	if !ok {
-		return kgo.Message{}, fmt.Errorf("%w: no topic for event %s", ErrContract, event)
+		return Message{}, fmt.Errorf("%w: no topic for event %s", ErrContract, event)
 	}
 	if err := p.contract.Validate(event, data); err != nil {
-		return kgo.Message{}, fmt.Errorf("%w: %s: %v", ErrContract, event, err)
+		return Message{}, fmt.Errorf("%w: %s: %v", ErrContract, event, err)
 	}
 	env := Envelope{Type: event, Version: envelopeVersion, ID: uuid.NewString(), ProducedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		RequestID: requestID}
 	objKey := fmt.Sprintf("%s/compute/%s.json", p.blobs.Prefix(), env.ID)
 	if err := p.blobs.Put(ctx, objKey, data, "application/json"); err != nil {
-		return kgo.Message{}, err
+		return Message{}, err
 	}
 	env.DataRef = &ObjectRef{Bucket: p.blobs.Bucket(), Key: objKey, Size: int64(len(data)), ContentType: "application/json"}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return kgo.Message{}, err
+		return Message{}, err
 	}
 	if err := p.contract.Validate("envelope", raw); err != nil {
-		return kgo.Message{}, fmt.Errorf("%w: envelope: %v", ErrContract, err)
+		return Message{}, fmt.Errorf("%w: envelope: %v", ErrContract, err)
 	}
-	return kgo.Message{Topic: topic, Key: []byte(key), Value: raw}, nil
+	return Message{Topic: topic, Key: key, Value: raw, Type: event, RequestID: requestID, SchemaVersion: envelopeVersion}, nil
 }
 
-func (p *Producer) Write(ctx context.Context, msgs ...kgo.Message) error {
-	return p.writer.WriteMessages(ctx, msgs...)
+func (p *Producer) Write(ctx context.Context, msgs ...Message) error {
+	return p.out.Write(ctx, msgs...)
 }
 
 // Handler processes one validated payload. An error is retried a few times
@@ -222,12 +260,23 @@ const (
 	retryBackoff    = time.Second
 )
 
-// Consumer reads one topic and routes each message to the handler for its
-// event type. It never stops on a bad message: the lanes are shared.
-type Consumer struct {
-	reader   *kgo.Reader
-	client   *kgo.Client
-	group    string
+// Handling is the consumer side of the driver seam: whatever delivers a
+// message (a Kafka group, a Pub/Sub push) hands it to Handle, and recorded
+// failures go back through Replay.
+type Handling interface {
+	// Handle runs the per-message routine and reports whether the delivery may
+	// be acknowledged (Kafka offset committed, push answered 2xx); false only
+	// when ctx ended before the work finished. source is the log attribute that names the delivery (a Kafka offset, a
+	// Pub/Sub message id).
+	Handle(ctx context.Context, raw []byte, source slog.Attr) bool
+	// Replay handles a recorded message once, without retries.
+	Replay(ctx context.Context, raw []byte) error
+}
+
+// Router routes each message to the handler for its event type and applies
+// the retry and failure-recording rules. It never gives up on a lane: the
+// lanes are shared.
+type Router struct {
 	topic    string
 	handlers map[string]Handler
 	failures map[string]Failure
@@ -236,7 +285,27 @@ type Consumer struct {
 	blobs    Blobs
 	attempts int
 	backoff  time.Duration
-	running  bool
+}
+
+// NewRouter handles the events in handlers, which travel on topic (a lane).
+func NewRouter(topic string, handlers map[string]Handler, failures map[string]Failure, contract *Contract, blobs Blobs) *Router {
+	return &Router{topic: topic, handlers: handlers, failures: failures, contract: contract, blobs: blobs,
+		attempts: handlerAttempts, backoff: retryBackoff}
+}
+
+// Handle implements Handling.
+func (r *Router) Handle(ctx context.Context, raw []byte, source slog.Attr) bool {
+	return r.process(ctx, source, raw)
+}
+
+// Consumer is the Kafka driver of Handling: it reads one topic in a group
+// and routes each message through its Router.
+type Consumer struct {
+	*Router
+	reader  *kgo.Reader
+	client  *kgo.Client
+	group   string
+	running bool
 }
 
 // NewConsumer joins group (upstat-<service>) on topic.
@@ -246,6 +315,7 @@ func NewConsumer(cfg Config, group, topic string, handlers map[string]Handler, f
 		return nil, err
 	}
 	return &Consumer{
+		Router: NewRouter(topic, handlers, failures, contract, blobs),
 		client: &kgo.Client{Addr: kgo.TCP(cfg.Brokers...), Transport: t, Timeout: 10 * time.Second},
 		group:  group,
 		reader: kgo.NewReader(kgo.ReaderConfig{
@@ -256,8 +326,6 @@ func NewConsumer(cfg Config, group, topic string, handlers map[string]Handler, f
 			StartOffset: kgo.FirstOffset,
 			MaxWait:     time.Second,
 		}),
-		topic: topic, handlers: handlers, failures: failures, contract: contract, blobs: blobs,
-		attempts: handlerAttempts, backoff: retryBackoff,
 	}, nil
 }
 
@@ -270,21 +338,21 @@ func (c *Consumer) Ping(ctx context.Context) error {
 }
 
 // OnFailure sets the recorder for every message the consumer gives up on.
-func (c *Consumer) OnFailure(r Recorder) { c.record = r }
+func (r *Router) OnFailure(rec Recorder) { r.record = rec }
 
-func (c *Consumer) recordFailed(ctx context.Context, f Failed) {
-	if c.record == nil {
+func (r *Router) recordFailed(ctx context.Context, f Failed) {
+	if r.record == nil {
 		return
 	}
-	if err := c.record(ctx, f); err != nil {
-		slog.Error("recording the failed message failed", "topic", c.topic, "event", f.Event, "request_id", f.RequestID, "error", err)
+	if err := r.record(ctx, f); err != nil {
+		slog.Error("recording the failed message failed", "topic", r.topic, "event", f.Event, "request_id", f.RequestID, "error", err)
 	}
 }
 
 // Replay handles a recorded message once, without retries; the error says
 // why it still cannot be handled.
-func (c *Consumer) Replay(ctx context.Context, raw []byte) error {
-	env, err := c.unwrap(raw)
+func (r *Router) Replay(ctx context.Context, raw []byte) error {
+	env, err := r.unwrap(raw)
 	if errors.Is(err, errNotOurs) {
 		return nil
 	}
@@ -292,11 +360,11 @@ func (c *Consumer) Replay(ctx context.Context, raw []byte) error {
 		return err
 	}
 	ctx = WithRequestID(ctx, env.RequestID)
-	data, err := c.load(ctx, env)
+	data, err := r.load(ctx, env)
 	if err != nil {
 		return err
 	}
-	return c.handlers[env.Type](ctx, data)
+	return r.handlers[env.Type](ctx, data)
 }
 
 // Run blocks until ctx ends; nothing else stops it.
@@ -315,7 +383,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		if !c.process(ctx, msg.Offset, msg.Value) {
+		if !c.process(ctx, slog.Int64("offset", msg.Offset), msg.Value) {
 			return nil // ctx ended mid-work: leave the offset for redelivery
 		}
 		if err := c.reader.CommitMessages(ctx, msg); err != nil && ctx.Err() == nil {
@@ -324,53 +392,53 @@ func (c *Consumer) Run(ctx context.Context) error {
 	}
 }
 
-// process handles one message and reports whether its offset may be
-// committed; false only when ctx ended before the work finished.
-func (c *Consumer) process(ctx context.Context, offset int64, raw []byte) bool {
-	env, err := c.unwrap(raw)
+// process handles one message and reports whether it may be acknowledged
+// (its offset committed, or the push answered 2xx); false only when ctx ended before the work finished.
+func (r *Router) process(ctx context.Context, source slog.Attr, raw []byte) bool {
+	env, err := r.unwrap(raw)
 	if errors.Is(err, errNotOurs) {
 		return true // another product's event, or one this service doesn't handle
 	}
 	if err != nil {
 		// Can never succeed; never log the payload (never-log list).
-		slog.Error("invalid message recorded and skipped", "topic", c.topic, "offset", offset, "error", err)
-		c.recordFailed(ctx, Failed{Raw: raw, Cause: err, Permanent: true})
+		slog.Error("invalid message recorded and skipped", "topic", r.topic, source, "error", err)
+		r.recordFailed(ctx, Failed{Raw: raw, Cause: err, Permanent: true})
 		return true
 	}
 	ctx = WithRequestID(ctx, env.RequestID)
 	var data json.RawMessage
 	for attempt := 1; ; attempt++ {
-		data, err = c.load(ctx, env)
+		data, err = r.load(ctx, env)
 		if errors.Is(err, ErrContract) {
-			slog.Error("invalid message recorded and skipped", "topic", c.topic, "event", env.Type, "offset", offset, "request_id", env.RequestID, "error", err)
-			c.recordFailed(ctx, Failed{Event: env.Type, RequestID: env.RequestID, Raw: raw, Cause: err, Permanent: true})
+			slog.Error("invalid message recorded and skipped", "topic", r.topic, "event", env.Type, source, "request_id", env.RequestID, "error", err)
+			r.recordFailed(ctx, Failed{Event: env.Type, RequestID: env.RequestID, Raw: raw, Cause: err, Permanent: true})
 			return true
 		}
 		if err == nil {
-			if err = c.handlers[env.Type](ctx, data); err == nil {
+			if err = r.handlers[env.Type](ctx, data); err == nil {
 				return true
 			}
 		}
 		if ctx.Err() != nil {
 			return false
 		}
-		if attempt >= c.attempts {
+		if attempt >= r.attempts {
 			break
 		}
-		slog.Warn("handler failed; retrying", "topic", c.topic, "event", env.Type, "offset", offset, "request_id", env.RequestID,
+		slog.Warn("handler failed; retrying", "topic", r.topic, "event", env.Type, source, "request_id", env.RequestID,
 			"attempt", attempt, "error", err)
-		if !sleep(ctx, c.backoff<<(attempt-1)) {
+		if !sleep(ctx, r.backoff<<(attempt-1)) {
 			return false
 		}
 	}
-	slog.Error("handler kept failing; recorded and skipped", "topic", c.topic, "event", env.Type, "offset", offset,
-		"request_id", env.RequestID, "attempts", c.attempts, "error", err)
-	if fail := c.failures[env.Type]; fail != nil && data != nil {
+	slog.Error("handler kept failing; recorded and skipped", "topic", r.topic, "event", env.Type, source,
+		"request_id", env.RequestID, "attempts", r.attempts, "error", err)
+	if fail := r.failures[env.Type]; fail != nil && data != nil {
 		if ferr := fail(ctx, data, err); ferr != nil {
-			slog.Error("recording the failure failed", "event", env.Type, "offset", offset, "request_id", env.RequestID, "error", ferr)
+			slog.Error("recording the failure failed", "event", env.Type, source, "request_id", env.RequestID, "error", ferr)
 		}
 	}
-	c.recordFailed(ctx, Failed{Event: env.Type, RequestID: env.RequestID, Raw: raw, Cause: err})
+	r.recordFailed(ctx, Failed{Event: env.Type, RequestID: env.RequestID, Raw: raw, Cause: err})
 	return ctx.Err() == nil
 }
 
@@ -463,7 +531,7 @@ var ErrContract = errors.New("violates the contract")
 // are shared, so most messages on them belong to someone else.
 var errNotOurs = errors.New("not handled here")
 
-func (c *Consumer) unwrap(raw []byte) (*Envelope, error) {
+func (r *Router) unwrap(raw []byte) (*Envelope, error) {
 	// Read the type first: other products' envelopes are not ours to validate.
 	var head struct {
 		Type string `json:"type"`
@@ -471,10 +539,10 @@ func (c *Consumer) unwrap(raw []byte) (*Envelope, error) {
 	if json.Unmarshal(raw, &head) != nil || !strings.HasPrefix(head.Type, Product) {
 		return nil, errNotOurs
 	}
-	if _, ok := c.handlers[head.Type]; !ok || TopicFor[head.Type] != c.topic {
+	if _, ok := r.handlers[head.Type]; !ok || TopicFor[head.Type] != r.topic {
 		return nil, errNotOurs
 	}
-	if err := c.contract.Validate("envelope", raw); err != nil {
+	if err := r.contract.Validate("envelope", raw); err != nil {
 		return nil, fmt.Errorf("%w: envelope: %v", ErrContract, err)
 	}
 	var env Envelope
@@ -488,15 +556,15 @@ func (c *Consumer) unwrap(raw []byte) (*Envelope, error) {
 }
 
 // load resolves the payload (the claim-check) and validates it.
-func (c *Consumer) load(ctx context.Context, env *Envelope) (json.RawMessage, error) {
+func (r *Router) load(ctx context.Context, env *Envelope) (json.RawMessage, error) {
 	data := env.Data
 	if env.DataRef != nil {
 		var err error
-		if data, err = c.blobs.Get(ctx, env.DataRef.Key); err != nil {
+		if data, err = r.blobs.Get(ctx, env.DataRef.Key); err != nil {
 			return nil, err
 		}
 	}
-	if err := c.contract.Validate(env.Type, data); err != nil {
+	if err := r.contract.Validate(env.Type, data); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrContract, env.Type, err)
 	}
 	return data, nil

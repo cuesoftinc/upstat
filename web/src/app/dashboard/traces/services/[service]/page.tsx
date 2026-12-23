@@ -15,7 +15,6 @@ import {
 import { serviceDependencies } from "@/controllers/service-map";
 import { seriesToHeatmap } from "@/controllers/widgets";
 import { useTimeRange } from "@/controllers/time-range";
-
 function fmtMs(v: number): string {
   return v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`;
 }
