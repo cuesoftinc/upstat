@@ -198,7 +198,9 @@ jobs:
 
   deploy:
     name: deploy · Cloud Run (Sandbox)
-    needs: images
+    needs: [guard, images]
+    # Explicit: a skipped build matrix (images already pushed, as on a run by hand) would otherwise skip this job too.
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' }}
     runs-on: ubuntu-latest
     environment: Sandbox
     permissions:
@@ -286,7 +288,8 @@ jobs:
   # common's invoker grant. A missing service fails the update, never created.
   probe:
     name: deploy · probe (${{ matrix.region }})
-    needs: [images, deploy]
+    needs: [guard, images, deploy]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.deploy.result == 'success' }}
     runs-on: ubuntu-latest
     environment: Sandbox
     permissions:
