@@ -20,7 +20,8 @@ class FakeSender:
         self.fail_first = fail_first
 
     async def deliver(self, channel, delivery_id, payload, subject, text):
-        self.sent.append({"channel": channel["id"], "id": delivery_id, "event": payload.get("event"), "subject": subject, "text": text})
+        self.sent.append({"channel": channel["id"], "id": delivery_id, "event": payload.get("event"), "subject": subject, "text": text,
+                          "incident": payload.get("incident")})
         failing = self.fail or len(self.sent) <= self.fail_first
         return Outcome(not failing, 1, "status 500" if failing else "")
 
@@ -34,9 +35,12 @@ def setup(config, cooldown=30, on="", renotify=0):
                            "state": "ok"}}
 
 
-def transition(seq, frm, to):
-    return {"id": str(uuid.uuid4()), "monitor_id": MON, "org_id": ORG, "seq": seq, "from": frm, "to": to, "cause": "timeout",
-            "at": "2026-10-28T12:00:00Z", "regions": {}, "consecutive_failures": 3}
+def transition(seq, frm, to, incident_id=None):
+    msg = {"id": str(uuid.uuid4()), "monitor_id": MON, "org_id": ORG, "seq": seq, "from": frm, "to": to, "cause": "timeout",
+           "at": "2026-10-28T12:00:00Z", "regions": {}, "consecutive_failures": 3}
+    if incident_id:
+        msg["incident_id"] = incident_id
+    return msg
 
 
 async def test_down_and_recovered_are_both_delivered_in_order_inside_cooldown(config, state, published, clock):
@@ -95,11 +99,13 @@ async def test_flapping_storm_yields_exactly_one_alert(config, state, published,
     for _ in range(12):
         nxt = "down" if status == "up" else "up"
         seq += 1
-        await n.on_transition(transition(seq, status, nxt), None)
+        await n.on_transition(transition(seq, status, nxt, incident_id=INC), None)
         status = nxt
         clock.t += 60
     events = [s["event"] for s in sender.sent]
     assert events.count("monitor.flapping") == 1
+    flapping = next(s for s in sender.sent if s["event"] == "monitor.flapping")
+    assert flapping["incident"] == {"id": INC, "started_at": "2026-10-28T12:00:00Z"}
     assert len(events) == 7  # six edges delivered, then one flapping alert, then quiet
     clock.t += 31 * 60
     await state.put(f"mon:{MON}", {"status": "up", "consecutive_failures": 0, "seq": seq})
@@ -264,7 +270,7 @@ async def test_flapping_exit_while_the_monitor_is_down_alerts_instead_of_resolvi
     for _ in range(7):  # the 7th edge is down and enters flapping
         nxt = "down" if status == "up" else "up"
         seq += 1
-        await n.on_transition(transition(seq, status, nxt), None)
+        await n.on_transition(transition(seq, status, nxt, incident_id=INC), None)
         status = nxt
         clock.t += 60
     assert status == "down" and sender.sent[-1]["event"] == "monitor.flapping"
@@ -275,6 +281,7 @@ async def test_flapping_exit_while_the_monitor_is_down_alerts_instead_of_resolvi
     exits = [d for d in published.of(bus.DELIVERY) if d["kind"] == "flapping" and d["state"] == "suppressed"]
     assert len(exits) == 1 and exits[0]["sev"] != "resolved" and "down" in exits[0]["message"]
     assert [s["event"] for s in sender.sent[sent_before:]] == ["monitor.down"]
+    assert sender.sent[-1]["incident"] == {"id": INC, "started_at": "2026-10-28T12:00:00Z"}  # the exit redispatch names the still-open incident (#374)
 
 
 async def test_flapping_exit_while_the_monitor_is_up_resolves_without_alerting(config, state, published, clock):
@@ -294,3 +301,84 @@ async def test_flapping_exit_while_the_monitor_is_up_resolves_without_alerting(c
     await n.sweep()
     exits = [d for d in published.of(bus.DELIVERY) if d["kind"] == "flapping" and d["state"] == "suppressed" and d["sev"] == "resolved"]
     assert len(exits) == 1 and len(sender.sent) == sent_before
+
+
+INC = "2be100f9-4f85-54d4-bd94-4c77c0f13549"
+
+
+async def test_webhook_payloads_carry_the_open_incident(config, state, published, clock):
+    """#374: down and recovered payloads name the auto-incident the
+    evaluator minted for this outage, with the down transition's time."""
+    setup(config)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_transition(transition(1, "up", "down", incident_id=INC), None)
+    clock.t += 60
+    await n.on_transition(transition(2, "down", "up"), None)
+    want = {"id": INC, "started_at": "2026-10-28T12:00:00Z"}
+    assert [s["incident"] for s in sender.sent] == [want, want]
+
+
+async def test_a_repeat_down_keeps_the_first_incident(config, state, published, clock):
+    setup(config, cooldown=0)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    other = "9be100f9-4f85-54d4-bd94-4c77c0f13549"
+    await n.on_transition(transition(1, "up", "down", incident_id=INC), None)
+    clock.t += 60
+    second = transition(2, "up", "down", incident_id=other)
+    second["at"] = "2026-10-28T12:05:00Z"  # a later started_at must not drift the first incident's
+    await n.on_transition(second, None)
+    assert [s["incident"] for s in sender.sent] == [{"id": INC, "started_at": "2026-10-28T12:00:00Z"}] * 2
+
+
+async def test_renotify_names_the_open_incident(config, state, published, clock):
+    setup(config, cooldown=0, renotify=15)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_transition(transition(1, "up", "down", incident_id=INC), None)
+    clock.t += 16 * 60
+    await n.renotify()
+    assert sender.sent[-1]["event"] == "monitor.renotify"
+    assert sender.sent[-1]["incident"] == {"id": INC, "started_at": "2026-10-28T12:00:00Z"}
+
+
+async def test_a_repeat_down_refreshes_the_downsince_ttl(config, state, published, clock):
+    """The keep-first path re-puts the entry (refreshing its TTL), so an
+    outage longer than the default state window cannot expire the open
+    incident out from under the recovered payload."""
+    setup(config, cooldown=0)
+    puts = []
+    real_put = state.put
+
+    async def spy_put(key, value, ttl=604800):
+        puts.append(key)
+        return await real_put(key, value, ttl)
+
+    state.put = spy_put
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_transition(transition(1, "up", "down", incident_id=INC), None)
+    await n.on_transition(transition(2, "up", "down", incident_id=INC), None)
+    assert puts.count(f"downsince:{MON}") == 2  # opened once, refreshed once
+
+
+async def test_a_second_down_after_an_old_producer_down_still_names_no_incident(config, state, published, clock):
+    """Rolling deploy: common keeps its first (DB-minted) incident while
+    one is open, so a later mint must not rename it in payloads."""
+    setup(config, cooldown=0)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_transition(transition(1, "up", "down"), None)
+    await n.on_transition(transition(2, "up", "down", incident_id=INC), None)
+    assert [s["incident"] for s in sender.sent] == [None, None]
+
+
+async def test_a_down_from_an_old_producer_names_no_incident(config, state, published, clock):
+    setup(config)
+    sender = FakeSender()
+    n = Notifier(config, state, published, sender, "", clock)
+    await n.on_transition(transition(1, "up", "down"), None)
+    clock.t += 60
+    await n.on_transition(transition(2, "down", "up"), None)
+    assert [s["incident"] for s in sender.sent] == [None, None]

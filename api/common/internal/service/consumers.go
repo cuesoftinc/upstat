@@ -29,6 +29,7 @@ type transitionMsg struct {
 	At                  time.Time       `json:"at"`
 	Regions             map[string]bool `json:"regions"`
 	ConsecutiveFailures int             `json:"consecutive_failures"`
+	IncidentID          string          `json:"incident_id"` // evaluator-minted auto-incident id (#374); empty keeps the DB default
 }
 
 // OnTransition stores the transition, materializes the monitor's status,
@@ -67,7 +68,7 @@ func (s *Services) OnTransition(ctx context.Context, data json.RawMessage) error
 			if cause == "" {
 				cause = "failing"
 			}
-			_, err = repository.CreateIncident(ctx, tx, repository.NewIncident{OrgID: m.OrgID, Title: name + " is down", Sev: 2,
+			_, err = repository.CreateIncident(ctx, tx, repository.NewIncident{ID: m.IncidentID, OrgID: m.OrgID, Title: name + " is down", Sev: 2,
 				Commander: "Upstat", Source: "monitor", MonitorID: &monitorID, Cause: cause, StartedAt: m.At,
 				FirstEntry:       fmt.Sprintf("%s went down (%s) after %d consecutive failed checks", name, cause, m.ConsecutiveFailures),
 				FirstEntryPublic: true})
