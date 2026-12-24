@@ -79,6 +79,9 @@ async def test_a_tick_closes_when_every_region_answered(config, state, published
     await ev.on_result(result("us-east4", False), None)
     [t] = published.of(bus.TRANSITION)
     assert (t["from"], t["to"], t["regions"]) == ("pending", "down", {"us-central1": False, "us-east4": False})
+    # #374: a down transition carries the deterministic id of the
+    # auto-incident common opens for it.
+    assert t["incident_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:incident:{MON}:{t['seq']}"))
 
 
 async def test_one_region_down_is_not_down(config, state, published, clock):

@@ -512,8 +512,16 @@ func TestRunChecksRelaysEachRegion(t *testing.T) {
 }
 
 func transition(m *model.Monitor, org string, seq int, from, to string) json.RawMessage {
-	raw, _ := json.Marshal(map[string]any{"id": uuid.NewString(), "monitor_id": m.ID, "org_id": org, "seq": seq, "from": from, "to": to,
-		"cause": "timeout", "at": time.Now().UTC(), "regions": map[string]bool{"us-central1": false}, "consecutive_failures": 3})
+	return transitionIncident(m, org, seq, from, to, "")
+}
+
+func transitionIncident(m *model.Monitor, org string, seq int, from, to, incidentID string) json.RawMessage {
+	body := map[string]any{"id": uuid.NewString(), "monitor_id": m.ID, "org_id": org, "seq": seq, "from": from, "to": to,
+		"cause": "timeout", "at": time.Now().UTC(), "regions": map[string]bool{"us-central1": false}, "consecutive_failures": 3}
+	if incidentID != "" {
+		body["incident_id"] = incidentID
+	}
+	raw, _ := json.Marshal(body)
 	return raw
 }
 
@@ -523,14 +531,15 @@ func TestTransitionsOpenAndCloseIncidents(t *testing.T) {
 	c := e.withOrg(t, "ada@example.com", "Acme")
 	m, _ := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("Homepage"), Target: ptr("https://example.com")})
 
-	down := transition(m, c.OrgID, 1, "pending", "down")
+	supplied := uuid.NewString() // the evaluator-minted id (#374)
+	down := transitionIncident(m, c.OrgID, 1, "pending", "down", supplied)
 	for range 2 { // a redelivery changes nothing
 		if err := e.s.OnTransition(ctx, down); err != nil {
 			t.Fatal(err)
 		}
 	}
 	incidents, _ := e.s.ListIncidents(ctx, c)
-	if len(incidents) != 1 || incidents[0].Key != "INC-1" || incidents[0].Source != "monitor" || incidents[0].Status != "investigating" {
+	if len(incidents) != 1 || incidents[0].ID != supplied || incidents[0].Key != "INC-1" || incidents[0].Source != "monitor" || incidents[0].Status != "investigating" {
 		t.Fatalf("incidents %+v", incidents)
 	}
 	got, _ := e.s.GetMonitor(ctx, c, m.ID)

@@ -17,6 +17,7 @@
     "at": { "$ref": "defs.schema.json#/$defs/timestamp" },
     "regions": { "type": "object", "additionalProperties": { "type": "boolean" }, "description": "Each reporting region: did it pass." },
     "consecutive_failures": { "type": "integer", "minimum": 0 },
+    "incident_id": { "$ref": "defs.schema.json#/$defs/id", "description": "Deterministic id of the auto-incident this down transition opens (#374); present only when to is down." },
     "flapping": { "type": "boolean" }
   }
 }
