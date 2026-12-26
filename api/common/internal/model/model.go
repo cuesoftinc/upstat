@@ -12,6 +12,7 @@ type Org struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Timezone  string    `json:"timezone"`
+	Role      string    `json:"role,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

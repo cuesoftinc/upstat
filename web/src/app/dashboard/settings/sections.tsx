@@ -11,7 +11,6 @@ import { useMemo, useState } from "react";
 import { RETENTION_ROWS, formatRetention } from "@/config/retention";
 import { APIKeyRow } from "@/components/ui/APIKeyRow";
 import { AlertChannelCard } from "@/components/ui/AlertChannelCard";
-import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { MemberRow } from "@/components/ui/MemberRow";
 import { Select } from "@/components/ui/Select";
@@ -29,6 +28,8 @@ import { useOrgController } from "@/controllers/onboarding";
 import { useSettingsController } from "@/controllers/settings";
 import { useColorVision } from "@/design/ColorVisionProvider";
 import { useTheme, type ThemePreference } from "@/design/ThemeProvider";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 function SectionHeading({
   id,
@@ -63,7 +64,8 @@ export function OrgSection() {
   const [name, setName] = useState<string | null>(null);
   const [weeklyReport, setWeeklyReport] = useState(true);
   const [saved, setSaved] = useState(false);
-
+  const perms = usePermissions();
+  const orgDenied = perms.denied("org.update");
   const tzOptions = useMemo(() => {
     const zones =
       typeof Intl.supportedValuesOf === "function"
@@ -112,13 +114,14 @@ export function OrgSection() {
               data-testid="org-name-input"
             />
             {effectiveName !== org.name && (
-              <Button
+              <GatedButton
                 size="sm"
                 onClick={() => void update({ name: effectiveName }).then(pulse)}
                 data-testid="org-name-save"
+                denied={orgDenied}
               >
                 Save
-              </Button>
+              </GatedButton>
             )}
           </span>
         }
@@ -134,6 +137,7 @@ export function OrgSection() {
             typeahead
             aria-label="Org timezone"
             className="min-w-48"
+            disabled={Boolean(orgDenied)}
           />
         }
       />
@@ -161,6 +165,7 @@ export function KeysSection({
 }: {
   kind?: "ingestion_token" | "property_key";
 }) {
+  const perms = usePermissions();
   const { keys, createKey, rotateKey, revokeKey } = useSettingsController();
   const [secret, setSecret] = useState<ApiKeyWithSecret | null>(null);
   const [creating, setCreating] = useState(false);
@@ -215,19 +220,21 @@ export function KeysSection({
           {list.map((key) => (
             <li key={key.id} className="flex items-center gap-2">
               <APIKeyRow
+                revokeDenied={perms.denied("key.revoke")}
                 apiKey={key}
                 onRevoke={() => void revokeKey(key.id)}
                 className="min-w-0 flex-1"
               />
               {key.status === "active" && (
-                <Button
+                <GatedButton
+                  denied={perms.denied("key.rotate")}
                   kind="quiet"
                   size="sm"
                   onClick={() => void rotateKey(key.id).then(setSecret)}
                   data-testid={`rotate-${key.id}`}
                 >
                   Rotate
-                </Button>
+                </GatedButton>
               )}
             </li>
           ))}
@@ -284,7 +291,8 @@ export function KeysSection({
             className="min-w-28"
           />
         )}
-        <Button
+        <GatedButton
+          denied={perms.denied("key.create")}
           type="submit"
           size="sm"
           disabled={creating || newName.trim().length === 0}
@@ -295,7 +303,7 @@ export function KeysSection({
             : isProperties
               ? "Create property"
               : "Create key"}
-        </Button>
+        </GatedButton>
       </form>
     </section>
   );
@@ -306,6 +314,7 @@ export function KeysSection({
 /* ------------------------------------------------------------------ */
 
 export function MembersSection() {
+  const perms = usePermissions();
   const { members, inviteMember, setMemberRole } = useSettingsController();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<MemberRole>("member");
@@ -338,6 +347,7 @@ export function MembersSection() {
           {(members.data ?? []).map((member) => (
             <li key={member.id}>
               <MemberRow
+                roleDenied={perms.denied("member.update")}
                 member={member}
                 onRoleChange={(r) => void setMemberRole(member.id, r)}
               />
@@ -371,14 +381,15 @@ export function MembersSection() {
           aria-label="Invite role"
           className="min-w-28"
         />
-        <Button
+        <GatedButton
+          denied={perms.denied("member.invite")}
           type="submit"
           size="sm"
           disabled={inviting || email.trim().length === 0}
           data-testid="invite-member"
         >
           {inviting ? "Inviting…" : "Invite"}
-        </Button>
+        </GatedButton>
       </form>
     </section>
   );
@@ -389,6 +400,7 @@ export function MembersSection() {
 /* ------------------------------------------------------------------ */
 
 export function IntegrationsSection() {
+  const perms = usePermissions();
   const alerts = useAlertsController();
   const { channels, removeChannel } = alerts;
   const verification = useChannelVerification(alerts);
@@ -411,6 +423,8 @@ export function IntegrationsSection() {
           {(channels.data ?? []).map((channel) => (
             <li key={channel.id}>
               <AlertChannelCard
+                verifyDenied={perms.denied("channel.verify")}
+                deleteDenied={perms.denied("channel.delete")}
                 channel={channel}
                 onVerify={() => void verification.start(channel)}
                 onDelete={() => void removeChannel(channel.id)}

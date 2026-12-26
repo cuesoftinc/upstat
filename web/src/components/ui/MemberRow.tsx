@@ -3,11 +3,14 @@
 import { clsx } from "clsx";
 import type { Member, MemberRole } from "@/models";
 import { Avatar } from "./Avatar";
+import { DeniedHint } from "./DeniedHint";
 import { Select } from "./Select";
 
 export interface MemberRowProps {
   member: Member;
   onRoleChange?: (role: MemberRole) => void;
+  /** Why this role cannot change members; disables the role select. */
+  roleDenied?: string | null;
   className?: string;
 }
 
@@ -18,7 +21,12 @@ const ROLE_OPTIONS = [
 ];
 
 /** MemberRow — §8.2b: avatar + name + email · role select · active/invited/disabled. */
-export function MemberRow({ member, onRoleChange, className }: MemberRowProps) {
+export function MemberRow({
+  member,
+  onRoleChange,
+  roleDenied,
+  className,
+}: MemberRowProps) {
   return (
     <div
       data-status={member.status}
@@ -40,14 +48,20 @@ export function MemberRow({ member, onRoleChange, className }: MemberRowProps) {
         </span>
         <span className="truncate text-[12px] text-text-2">{member.email}</span>
       </div>
-      <Select
-        options={ROLE_OPTIONS}
-        value={member.role}
-        onValueChange={(v) => onRoleChange?.(v as MemberRole)}
-        disabled={member.role === "owner" || member.status === "disabled"}
-        aria-label={`Role for ${member.name}`}
-        className="w-28 min-w-28"
-      />
+      <DeniedHint reason={roleDenied}>
+        <Select
+          options={ROLE_OPTIONS}
+          value={member.role}
+          onValueChange={(v) => onRoleChange?.(v as MemberRole)}
+          disabled={
+            member.role === "owner" ||
+            member.status === "disabled" ||
+            Boolean(roleDenied)
+          }
+          aria-label={`Role for ${member.name}`}
+          className="w-28 min-w-28"
+        />
+      </DeniedHint>
     </div>
   );
 }

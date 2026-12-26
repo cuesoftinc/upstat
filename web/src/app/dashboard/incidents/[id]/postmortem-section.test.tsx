@@ -3,6 +3,15 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import type { Incident, Postmortem, TimelineEntry } from "@/models";
 import { PostmortemSection } from "./postmortem-section";
 
+vi.mock("@/controllers/permissions", () => ({
+  usePermissions: () => ({
+    role: "owner",
+    loading: false,
+    can: () => true,
+    denied: () => null,
+  }),
+}));
+
 const incident = (status: Incident["status"]): Incident => ({
   id: "inc_1",
   org_id: "org_1",

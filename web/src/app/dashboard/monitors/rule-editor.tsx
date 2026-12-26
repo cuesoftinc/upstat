@@ -19,6 +19,8 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
 import type { AlertChannel, AlertRule, AlertSignal } from "@/models";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 export const SIGNAL_LABELS: Record<AlertSignal, string> = {
   uptime: "Uptime check",
@@ -113,6 +115,7 @@ export function RuleEditor({
   replay,
   error = null,
 }: RuleEditorProps) {
+  const perms = usePermissions();
   const defaults = SIGNAL_DEFAULTS[signal];
   const [name, setName] = useState(initial?.name ?? defaults.name);
   const [query, setQuery] = useState(
@@ -325,13 +328,14 @@ export function RuleEditor({
         )}
 
         <div className="flex items-center gap-2">
-          <Button
+          <GatedButton
+            denied={perms.denied("rule.edit")}
             type="submit"
             disabled={saving || !name.trim() || !crit.trim()}
             data-testid="save-rule"
           >
             {saving ? "Saving…" : "Save rule"}
-          </Button>
+          </GatedButton>
           {onTest && (
             <Button
               kind="quiet"

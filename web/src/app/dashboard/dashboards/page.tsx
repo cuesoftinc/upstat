@@ -13,12 +13,15 @@ import { RequestError } from "@/components/ui/RequestError";
 import { ageLabel } from "@/controllers/shell";
 import { useDashboardsController } from "@/controllers/dashboards";
 import { defaultWidget } from "@/controllers/widgets";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /**
  * B2 dashboards list (Figma 126:323) + create flow (172:9668): name →
  * widget-picker overlay → lands in MI-11 edit mode on the new dashboard.
  */
 export default function DashboardsPage() {
+  const perms = usePermissions();
   const router = useRouter();
   const {
     data,
@@ -80,19 +83,21 @@ export default function DashboardsPage() {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-[20px] font-semibold">Dashboards</h1>
         <div className="flex items-center gap-2">
-          <Button
+          <GatedButton
+            denied={perms.denied("dashboard.create")}
             kind="quiet"
             onClick={() => setImportOpen(true)}
             data-testid="import-dashboard"
           >
             Import JSON
-          </Button>
-          <Button
+          </GatedButton>
+          <GatedButton
+            denied={perms.denied("dashboard.create")}
             onClick={() => setCreateOpen(true)}
             data-testid="new-dashboard"
           >
             New dashboard
-          </Button>
+          </GatedButton>
         </div>
       </header>
 
@@ -122,6 +127,7 @@ export default function DashboardsPage() {
                 updated={`updated ${ageLabel(d.updated_at)} ago`}
                 favorite={d.favorite}
                 shared={d.shared}
+                favoriteDenied={perms.denied("dashboard.edit")}
                 onFavoriteChange={(favorite) =>
                   void toggleFavorite(d.id, favorite)
                 }

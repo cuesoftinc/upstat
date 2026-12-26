@@ -1,13 +1,14 @@
 "use client";
 import { RequestError } from "@/components/ui/RequestError";
 import { useState } from "react";
-import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { SLOCard } from "@/components/ui/SLOCard";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import type { SliSource } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 import {
   BurnRuleError,
   burnWindowsOf,
@@ -41,6 +42,7 @@ export default function SlosPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [defineOpen, setDefineOpen] = useState(true);
+  const perms = usePermissions();
 
   /** Burn windows that exist for an SLO: from the loaded rules (survives a
    *  reload) plus any created by this page session. */
@@ -142,9 +144,13 @@ export default function SlosPage() {
     <div data-testid="slos" className="flex flex-col gap-6 px-6 py-5">
       <header className="flex items-center justify-between">
         <h1 className="text-[20px] font-semibold">SLOs</h1>
-        <Button onClick={() => setDefineOpen(true)} data-testid="new-slo">
+        <GatedButton
+          onClick={() => setDefineOpen(true)}
+          data-testid="new-slo"
+          denied={perms.denied("slo.create")}
+        >
           New SLO
-        </Button>
+        </GatedButton>
       </header>
 
       {loading ? (
@@ -170,6 +176,7 @@ export default function SlosPage() {
               <SLOCard
                 slo={slo}
                 burnRulesBusy={(burn[slo.id]?.busy ?? false) || !rulesReady}
+                burnRulesDenied={perms.denied("monitor.create")}
                 burnRulesDone={existingWindows(slo).length >= 2}
                 burnRulesMessage={
                   burn[slo.id]?.message ??
@@ -237,13 +244,14 @@ export default function SlosPage() {
                   {error}
                 </p>
               )}
-              <Button
+              <GatedButton
                 type="submit"
                 disabled={creating}
                 data-testid="create-slo"
+                denied={perms.denied("slo.create")}
               >
                 {creating ? "Creating…" : "Create SLO"}
-              </Button>
+              </GatedButton>
             </div>
           </form>
         </section>

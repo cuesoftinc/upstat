@@ -13,6 +13,8 @@ export interface MonitorRowProps {
   lastTriggered?: string;
   muted: boolean;
   onMutedChange?: (muted: boolean) => void;
+  /** Reason the mute toggle is disabled (a role gate), or null/undefined when allowed. */
+  mutedDenied?: string | null;
   onClick?: () => void;
   className?: string;
 }
@@ -29,6 +31,7 @@ export function MonitorRow({
   lastTriggered,
   muted,
   onMutedChange,
+  mutedDenied,
   onClick,
   className,
 }: MonitorRowProps) {
@@ -58,11 +61,14 @@ export function MonitorRow({
           {lastTriggered ?? "—"}
         </span>
       </button>
-      <Switch
-        checked={muted}
-        onCheckedChange={onMutedChange}
-        aria-label={`Mute ${name}`}
-      />
+      <span title={mutedDenied ?? undefined} className="flex shrink-0">
+        <Switch
+          checked={muted}
+          onCheckedChange={onMutedChange}
+          aria-label={`Mute ${name}`}
+          disabled={Boolean(mutedDenied)}
+        />
+      </span>
     </div>
   );
 }

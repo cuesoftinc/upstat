@@ -10,6 +10,8 @@ import type {
   PostmortemInput,
   TimelineEntry,
 } from "@/models";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 export interface PostmortemSectionProps {
   incident: Incident;
@@ -42,6 +44,7 @@ export function PostmortemSection({
   error,
   className,
 }: PostmortemSectionProps) {
+  const perms = usePermissions();
   const [open, setOpen] = useState(false);
   const [impact, setImpact] = useState("");
   const [rootCause, setRootCause] = useState("");
@@ -89,17 +92,23 @@ export function PostmortemSection({
         </h2>
         <div className="flex-1" />
         {postmortem ? (
-          <Button kind="quiet" size="sm" onClick={openComposer}>
+          <GatedButton
+            denied={perms.denied("postmortem.save")}
+            kind="quiet"
+            size="sm"
+            onClick={openComposer}
+          >
             Edit postmortem
-          </Button>
+          </GatedButton>
         ) : (
-          <Button
+          <GatedButton
+            denied={perms.denied("postmortem.save")}
             size="sm"
             onClick={openComposer}
             data-testid="start-postmortem"
           >
             Start postmortem
-          </Button>
+          </GatedButton>
         )}
       </header>
 

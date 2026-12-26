@@ -1,7 +1,6 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { RequestError } from "@/components/ui/RequestError";
 import {
@@ -9,9 +8,12 @@ import {
   useSyntheticsController,
 } from "@/controllers/synthetics";
 import { SyntheticCheckBuilder } from "../../../SyntheticCheckBuilder";
+import { GatedButton } from "@/components/ui/GatedButton";
+import { usePermissions } from "@/controllers/permissions";
 
 /** B7 edit — the builder over an existing multi-step/browser check. */
 export default function EditSyntheticCheckPage() {
+  const perms = usePermissions();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const check = useSyntheticCheckController(id);
@@ -52,7 +54,8 @@ export default function EditSyntheticCheckPage() {
     <>
       <SyntheticCheckBuilder key={check.data.id} editing={check.data} />
       <footer className="px-6 pb-6">
-        <Button
+        <GatedButton
+          denied={perms.denied("synthetic.delete")}
           kind="destructive"
           onClick={() =>
             void synthetics.remove(check.data!.id).then(() => {
@@ -62,7 +65,7 @@ export default function EditSyntheticCheckPage() {
           data-testid="delete-check"
         >
           Delete check
-        </Button>
+        </GatedButton>
       </footer>
     </>
   );
