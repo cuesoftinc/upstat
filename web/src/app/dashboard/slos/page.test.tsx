@@ -3,10 +3,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/models";
 import type { Slo } from "@/models";
 
-const { reload, ctrl, createRule } = vi.hoisted(() => ({
+const { reload, ctrl, createRule, perms } = vi.hoisted(() => ({
   reload: vi.fn(),
   ctrl: { current: {} as Record<string, unknown> },
   createRule: vi.fn(),
+  // null = allowed, a string = the denial reason
+  perms: { denied: vi.fn<(action: string) => string | null>() },
+}));
+vi.mock("@/controllers/permissions", () => ({
+  usePermissions: () => ({
+    role: "member",
+    loading: false,
+    can: (action: string) => perms.denied(action) === null,
+    denied: perms.denied,
+  }),
 }));
 // burn-rule creation goes through the alerts repository; keep the real
 // controller helper and record what it sends
@@ -105,6 +115,21 @@ function withSlo(rules: { data: unknown; loading: boolean }) {
 describe("SlosPage burn-rate monitors", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    perms.denied.mockReturnValue(null);
+  });
+
+  it("disables the button when the role cannot create monitors", () => {
+    perms.denied.mockImplementation((action) =>
+      action === "monitor.create"
+        ? "Requires the member role or higher."
+        : null,
+    );
+    withSlo({ data: [], loading: false });
+    render(<SlosPage />);
+    const button = screen.getByTestId("create-burn-rules");
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(createRule).not.toHaveBeenCalled();
   });
 
   it("keeps the button disabled until the existing rules have loaded", () => {
@@ -159,6 +184,7 @@ describe("SlosPage burn-rate monitors", () => {
 describe("SlosPage load failure", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    perms.denied.mockReturnValue(null);
   });
 
   it("shows the error state with a working retry, not the empty state", () => {

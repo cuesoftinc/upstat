@@ -4,7 +4,7 @@ import { clsx } from "clsx";
 import { Flame } from "lucide-react";
 import Link from "next/link";
 import type { Slo } from "@/models";
-import { Button } from "@/components/ui/Button";
+import { GatedButton } from "@/components/ui/GatedButton";
 
 export interface SLOCardProps {
   slo: Slo;
@@ -13,6 +13,8 @@ export interface SLOCardProps {
   onCreateBurnRules?: (slo: Slo) => void;
   /** The burn-rate monitors are being created: the button is disabled. */
   burnRulesBusy?: boolean;
+  /** Why the role cannot create them; disables the button with the reason on hover. */
+  burnRulesDenied?: string | null;
   /** Both burn-rate monitors exist: the button is replaced by a link. */
   burnRulesDone?: boolean;
   /** Outcome of the last attempt (e.g. which window failed). */
@@ -52,6 +54,7 @@ export function SLOCard({
   className,
   onCreateBurnRules,
   burnRulesBusy = false,
+  burnRulesDenied = null,
   burnRulesDone = false,
   burnRulesMessage = null,
 }: SLOCardProps) {
@@ -129,18 +132,19 @@ export function SLOCard({
         </span>
       ) : (
         onCreateBurnRules && (
-          <Button
+          <GatedButton
             kind="quiet"
             size="sm"
             className="self-start"
             disabled={burnRulesBusy}
+            denied={burnRulesDenied}
             onClick={() => onCreateBurnRules(slo)}
             data-testid="create-burn-rules"
           >
             {burnRulesBusy
               ? "Creating burn-rate monitors…"
               : "Create burn-rate monitors"}
-          </Button>
+          </GatedButton>
         )
       )}
       {burnRulesMessage && (

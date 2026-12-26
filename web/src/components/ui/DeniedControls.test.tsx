@@ -71,13 +71,12 @@ describe("AlertChannelCard", () => {
     const del = screen.getByRole("button", { name: "Delete channel Ops" });
     expect(del).toBeDisabled();
     expect(screen.getByRole("button", { name: "Verify" })).toBeDisabled();
+    // a disabled button swallows pointer events, so hover its wrapper; hover
+    // before clicking, since a click closes the tooltip until the pointer leaves
+    await userEvent.hover(del.parentElement as HTMLElement);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(REASON);
     await userEvent.click(del);
     expect(onDelete).not.toHaveBeenCalled();
-    // a disabled button swallows pointer events, so hover its wrapper
-    await userEvent.hover(del.parentElement as HTMLElement);
-    expect(
-      await screen.findByRole("tooltip", {}, { timeout: 3000 }),
-    ).toHaveTextContent(REASON);
   });
 });
 

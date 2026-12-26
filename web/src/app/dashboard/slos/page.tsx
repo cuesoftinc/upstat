@@ -176,6 +176,7 @@ export default function SlosPage() {
               <SLOCard
                 slo={slo}
                 burnRulesBusy={(burn[slo.id]?.busy ?? false) || !rulesReady}
+                burnRulesDenied={perms.denied("monitor.create")}
                 burnRulesDone={existingWindows(slo).length >= 2}
                 burnRulesMessage={
                   burn[slo.id]?.message ??
