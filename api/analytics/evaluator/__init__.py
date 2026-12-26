@@ -50,7 +50,7 @@ class Evaluator:
         await self._state.put(f"mon:{monitor_id}", asdict(st))
 
     async def on_result(self, msg: dict, request_id: str | None) -> None:
-        monitor = self._config.monitors.get(msg["monitor_id"])
+        monitor = await self._config.find("monitors", msg["monitor_id"])
         if monitor is None or not monitor.get("active", True):
             return  # deleted or paused since the check ran
         scheduled = parse_ts(msg["scheduled_at"])
@@ -122,6 +122,12 @@ class Evaluator:
         data = {"id": transition_id, "monitor_id": monitor["id"], "org_id": monitor["org_id"], "seq": t.seq, "from": t.from_status,
                 "to": t.to_status, "cause": t.cause, "at": iso(self._clock()), "regions": regions,
                 "consecutive_failures": t.consecutive_failures}
+        if t.to_status == "down":
+            # The auto-incident common opens for this outage (#374): minted
+            # here from (monitor, seq) so the notifier names the incident
+            # common will create, whichever consumer runs first, and a
+            # redelivery reproduces the same id.
+            data["incident_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:incident:{monitor['id']}:{t.seq}"))
         await self._state.put(f"emit:{monitor['id']}:{t.seq}", data)
         await self.save(monitor["id"], st)
         await self._emit(data)

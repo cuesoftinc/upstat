@@ -9,11 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Webhook down/recovered payloads now carry the open incident's `id` and `started_at` instead of `null`: the evaluator mints a deterministic incident id on each down transition and common creates the auto-incident with it, so the payload names the same incident the dashboard shows (#374).
+
+- The API host (`api-upstat.cuesoft.io`) now serves the telemetry query reads: api/common forwards `/v1/query`, `/v1/stats`, `/v1/logs*`, `/v1/traces*`, `/v1/services`, `/v1/metrics*`, `/v1/rum*` and `/v1/usage` to api/query instead of answering 404, so sibling products can read stats from the API host with their session (#364). When `QUERY_URL` is unset or api/query is unreachable, those roots answer `502 backend_unavailable` instead.
 - A Valkey key prefix without a trailing colon now gets one in every service.
 - Analytics warns once per five minutes for a repeating Valkey failure.
 
 ### Added
 
+- Every page has a distinct, page-first document title (`<Page> | Upstat`): the root layout sets the title template, section layouts pass it down, and `/dashboard` has its own "Overview" title (#491).
 - Enter the emailed six-digit code in the app to verify email channels.
 - Email alert channels require a one-time six-digit code, with a 15-minute expiry and three attempts, before they can be used (#368).
 - `gitbook-docs.yaml` for GitBook's site-wide Git Sync, `.gitattributes` keeping shell scripts LF, and `web/.gitignore` ignores the `AGENTS.md` that `next dev` writes (#441).

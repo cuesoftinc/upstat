@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,14 +28,14 @@ func exampleOf(t *testing.T, event string) []byte {
 	return nil
 }
 
-func testConsumer(t *testing.T, h Handler, attempts int) (*Consumer, *[]Failed) {
+func testConsumer(t *testing.T, h Handler, attempts int) (*Router, *[]Failed) {
 	t.Helper()
 	c, err := LoadContract()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var recorded []Failed
-	cons := &Consumer{topic: TopicResults, handlers: map[string]Handler{EventTransition: h}, failures: map[string]Failure{},
+	cons := &Router{topic: TopicResults, handlers: map[string]Handler{EventTransition: h}, failures: map[string]Failure{},
 		contract: c, attempts: attempts, backoff: time.Millisecond,
 		record: func(_ context.Context, f Failed) error { recorded = append(recorded, f); return nil }}
 	return cons, &recorded
@@ -49,7 +50,7 @@ func TestExhaustedHandlerIsRecordedWithTheMessage(t *testing.T) {
 		return errors.New("db away")
 	}, 3)
 	raw := exampleOf(t, EventTransition)
-	if !cons.process(context.Background(), 7, raw) {
+	if !cons.process(context.Background(), slog.Int64("offset", 7), raw) {
 		t.Fatal("process = false; want the offset committed so the lane never stalls")
 	}
 	if tries.Load() != 3 {
@@ -63,7 +64,7 @@ func TestExhaustedHandlerIsRecordedWithTheMessage(t *testing.T) {
 func TestInvalidMessageIsRecordedAsPermanent(t *testing.T) {
 	cons, recorded := testConsumer(t, func(context.Context, json.RawMessage) error { return nil }, 3)
 	bad := []byte(`{"type":"upstat.monitor.transition","version":"1.0","id":"c0ffee00-0000-4000-8000-000000000001","produced_at":"2026-10-28T12:00:00Z","data":{"nonsense":true}}`)
-	if !cons.process(context.Background(), 1, bad) {
+	if !cons.process(context.Background(), slog.Int64("offset", 1), bad) {
 		t.Fatal("process = false")
 	}
 	if len(*recorded) != 1 || !(*recorded)[0].Permanent {
@@ -73,8 +74,8 @@ func TestInvalidMessageIsRecordedAsPermanent(t *testing.T) {
 
 func TestSuccessAndOtherProductsRecordNothing(t *testing.T) {
 	cons, recorded := testConsumer(t, func(context.Context, json.RawMessage) error { return nil }, 3)
-	cons.process(context.Background(), 1, exampleOf(t, EventTransition))
-	cons.process(context.Background(), 2, []byte(`{"type":"acme.import.ready"}`))
+	cons.process(context.Background(), slog.Int64("offset", 1), exampleOf(t, EventTransition))
+	cons.process(context.Background(), slog.Int64("offset", 2), []byte(`{"type":"acme.import.ready"}`))
 	if len(*recorded) != 0 {
 		t.Fatalf("recorded %+v; want nothing", *recorded)
 	}

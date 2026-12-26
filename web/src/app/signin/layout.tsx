@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 
-// Route metadata for the client-composed signin screen (Next.js metadata pattern:
-// "Sign in — {Product}"; the page itself is a client component).
+// Route metadata for the client-composed signin screen. The root layout's
+// title template appends " | Upstat", so only the page name goes here.
 export const metadata: Metadata = {
-  title: "Sign in — Upstat",
+  title: "Sign in",
   description: "Sign in to Upstat with Google",
 };
 

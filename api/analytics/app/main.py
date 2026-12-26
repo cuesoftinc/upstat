@@ -19,11 +19,12 @@ from fastapi import FastAPI
 from redis.exceptions import RedisError
 
 import bus
+import bus.pubsub
 import settle
 import state as state_store
 from app.config import get_settings
 from app.logs import configure_logging
-from bus.kafka import Consumer, Producer
+from bus.kafka import Consumer, Dispatcher, Producer
 from bus.wake import Waker
 from config_cache import ConfigCache
 from contract import Contract
@@ -54,12 +55,15 @@ async def lifespan(app: FastAPI):
     await wait_for("config snapshots", config.load, deadline)
     if hasattr(working, "ping"):
         await wait_for("valkey", working.ping, deadline, retry_on=(RedisError, OSError, TimeoutError), required=False)
-    producer = Producer(settings, contract, store)
-    waker = Waker(settings.wake_common_url)
+    pubsub = settings.bus_driver == "pubsub"
+    # Pub/Sub: a push wakes common, so nothing wakes it from here. Kafka: common's consumers need a nudge on scale to zero.
+    producer = bus.pubsub.Publisher(settings, contract, store) if pubsub else Producer(settings, contract, store)
+    waker = None if pubsub else Waker(settings.wake_common_url)
 
     async def publish(event: str, key: str, data: dict, request_id: str | None) -> None:
         await producer.send(event, key, data, request_id)
-        waker.soon(event)
+        if waker:
+            waker.soon(event)
 
     query = QueryClient(settings.query_url, settings.internal_token, on_cloud_run=bool(os.environ.get("K_SERVICE")))
     sender = Sender(settings.brevo_api_key, settings.brevo_from_email, settings.brevo_from_name, settings.allow_private_webhooks)
@@ -85,12 +89,15 @@ async def lifespan(app: FastAPI):
         bus.VERIFY_REQUESTED: notifier.on_verify,
         bus.TRANSITION: on_transition,
     }
-    consumer = Consumer("analytics", handlers, settings, contract, store, working)
+    # Kafka: the consumer owns the Dispatcher. Pub/Sub: the push route calls it, and nothing reads a lane from here.
+    consumer = None if pubsub else Consumer("analytics", handlers, settings, contract, store, working)
+    dispatcher = Dispatcher(handlers, contract, store, working) if pubsub else None
+    redrive = dispatcher.redrive if dispatcher else consumer.redrive
 
     async def evaluate(deadline: float | None = None) -> None:
         """Every step runs alone: one failing never skips the rest. deadline
         is a time.monotonic value."""
-        steps = (("redrive", lambda: consumer.redrive(deadline)), ("evaluator", evaluator.sweep), ("flapping", notifier.sweep),
+        steps = (("redrive", lambda: redrive(deadline)), ("evaluator", evaluator.sweep), ("flapping", notifier.sweep),
                  ("renotify", notifier.renotify), ("retries", lambda: notifier.retry_due(deadline)), ("rules", lambda: evaluation.run(deadline)))
         for name, step in steps:
             try:
@@ -99,14 +106,21 @@ async def lifespan(app: FastAPI):
                 log.exception("evaluate step failed", extra={"step": name})
 
     await wait_for("producer", producer.start, deadline)
-    await wait_for("consumer", consumer.start, deadline)
-    app.state.consumer = consumer
+    if consumer:
+        await wait_for("consumer", consumer.start, deadline)
+        app.state.bus_ready = lambda: consumer.running
+    else:
+        app.state.bus_ready = lambda: True
+        app.include_router(bus.pubsub.router(dispatcher, settings.pubsub_push_audience, settings.pubsub_push_invoker_email))
     app.include_router(jobs_router({"evaluate": evaluate, "insights": insights.sweep}, settings.scheduler_audience,
                                    settings.scheduler_invoker_email))
 
     async def run_settle(budget: float) -> dict:
-        """One settle (S-14): drain, evaluate, insights, drain."""
-        return await settle.settle_pass(budget, consumer.wait_caught_up, evaluate, insights.run)
+        """One settle (S-14): drain, evaluate, insights, drain. Pub/Sub has no lane to drain: push delivers on its own."""
+        async def drained(seconds: float) -> bool:
+            return True
+
+        return await settle.settle_pass(budget, consumer.wait_caught_up if consumer else drained, evaluate, insights.run)
 
     app.include_router(settle.router(run_settle, settings.internal_token, settings.internal_audience, settings.internal_invoker_list))
 
@@ -128,9 +142,11 @@ async def lifespan(app: FastAPI):
     finally:
         if loop_task:
             loop_task.cancel()
-        await consumer.stop()
+        if consumer:
+            await consumer.stop()
         await producer.stop()
-        await waker.aclose()
+        if waker:
+            await waker.aclose()
         await sender.aclose()
         await query.aclose()
         await narrator.aclose()
@@ -147,8 +163,8 @@ async def health():
 
 @app.get("/ready")
 async def ready():
-    consumer = getattr(app.state, "consumer", None)
-    if consumer is None or not consumer.running:
+    bus_ready = getattr(app.state, "bus_ready", None)
+    if bus_ready is None or not bus_ready():
         from fastapi.responses import JSONResponse
 
         return JSONResponse({"status": "not ready"}, status_code=503)

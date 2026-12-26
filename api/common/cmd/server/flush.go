@@ -95,7 +95,9 @@ func flushBeforeResponse(next http.Handler, flush func(context.Context)) http.Ha
 }
 
 // pass is one run-checks pass: the checks, a retry of failed messages, then
-// (on request-based CPU) the outbox flush and the settle of analytics.
+// (on request-based CPU) the outbox flush and the settle of analytics. On the
+// Pub/Sub driver settle and caughtUp are nil: a push delivers each message,
+// and Cloud Scheduler triggers analytics' evaluate itself.
 type pass struct {
 	checks   func(context.Context) error
 	retry    func(context.Context)
@@ -113,6 +115,9 @@ func (p pass) run(ctx context.Context) error {
 		return err
 	}
 	p.flush(ctx)
+	if p.settle == nil {
+		return err
+	}
 	// Each pass settles analytics even when no result was sent, so its
 	// nodata timers and rules tick (flows/monitor.md §2).
 	if serr := p.settle(ctx); serr == nil {

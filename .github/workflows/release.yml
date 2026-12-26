@@ -37,8 +37,19 @@ env:
     ]
 
 jobs:
+  guard:
+    uses: cuesoftinc/.github/.github/workflows/release-guard.yml@v1
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    with:
+      ci-checks: |
+        CI done
+
   changes:
     name: images · changes
+    needs: guard
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -136,8 +147,8 @@ jobs:
 
   images:
     name: images · build + push
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build.result) }}
+    needs: [guard, changes, build]
+    if: ${{ needs.guard.result == 'success' && !cancelled() && needs.changes.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build.result) }}
     runs-on: ubuntu-latest
     outputs:
       common: ${{ steps.digests.outputs.common }}
@@ -187,7 +198,9 @@ jobs:
 
   deploy:
     name: deploy · Cloud Run (Sandbox)
-    needs: images
+    needs: [guard, images]
+    # Explicit: a skipped build matrix (images already pushed, as on a run by hand) would otherwise skip this job too.
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.images.result == 'success' }}
     runs-on: ubuntu-latest
     environment: Sandbox
     permissions:
@@ -275,7 +288,8 @@ jobs:
   # common's invoker grant. A missing service fails the update, never created.
   probe:
     name: deploy · probe (${{ matrix.region }})
-    needs: [images, deploy]
+    needs: [guard, images, deploy]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.deploy.result == 'success' }}
     runs-on: ubuntu-latest
     environment: Sandbox
     permissions:

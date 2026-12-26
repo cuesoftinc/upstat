@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,7 +20,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/cuesoftinc/upstat/api/common/pkg/bus"
 	"github.com/cuesoftinc/upstat/api/common/pkg/httpx"
 	"github.com/cuesoftinc/upstat/api/common/pkg/logging"
 	"github.com/cuesoftinc/upstat/api/common/pkg/session"
@@ -67,12 +65,12 @@ func origin(raw string) string {
 	return u.Scheme + "://" + u.Host
 }
 
-func registerProbes(mux *http.ServeMux, ping func(context.Context) error, running func() bool) {
+func registerProbes(mux *http.ServeMux, ping func(context.Context) error) {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "up"})
 	})
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if err := ping(r.Context()); err != nil || !running() {
+		if err := ping(r.Context()); err != nil {
 			httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
 			return
 		}
@@ -116,30 +114,10 @@ func run() error {
 	if err := wait.Wait(ctx, startup.Dep{Name: "snapshots", Ping: access.Load, Required: true}); err != nil {
 		return err
 	}
-	contract, err := bus.LoadContract()
-	if err != nil {
-		return err
-	}
-	kafka := bus.Config{Brokers: csv(env("KAFKA_BROKERS", "localhost:9092")), Username: os.Getenv("KAFKA_USERNAME"),
-		Password: os.Getenv("KAFKA_PASSWORD"), SSLCA: os.Getenv("KAFKA_SSL_CA")}
-	consumer, err := bus.NewConsumer(kafka, "upstat-query", bus.TopicRequests, map[string]bus.Handler{
-		bus.EventConfigChanged: func(ctx context.Context, data json.RawMessage) error {
-			var m struct {
-				Kind string `json:"kind"`
-			}
-			if err := json.Unmarshal(data, &m); err != nil {
-				return err
-			}
-			return access.Reload(ctx, m.Kind)
-		},
-	}, nil, contract, blobs)
-	if err != nil {
-		return err
-	}
-
 	ch := chdb.New(os.Getenv("CLICKHOUSE_URL"), os.Getenv("CLICKHOUSE_QUERY_USER"), os.Getenv("CLICKHOUSE_QUERY_PASSWORD"))
-	// ClickHouse can be waking and the consumer retries its own connect; waiting keeps the first request from landing before they answer.
-	if err := wait.Wait(ctx, startup.Dep{Name: "clickhouse", Ping: ch.Ping}, startup.Dep{Name: "kafka", Ping: consumer.Ping}); err != nil {
+	// ClickHouse can be waking; waiting keeps the first request from landing before it answers. Access snapshots
+	// reload by age (ACCESS_MAX_AGE), so there is no config.changed consumer (D4, owner ruling 21 Dec 2026).
+	if err := wait.Wait(ctx, startup.Dep{Name: "clickhouse", Ping: ch.Ping}); err != nil {
 		return err
 	}
 	svc := &telemetry.Service{CH: ch, Monitors: access.Monitors, Now: time.Now}
@@ -154,12 +132,11 @@ func run() error {
 	}
 
 	mux := http.NewServeMux()
-	registerProbes(mux, ch.Ping, consumer.Running)
+	registerProbes(mux, ch.Ping)
 	api.Register(mux)
 	srv := &http.Server{Addr: ":" + env("PORT", "8083"), Handler: httpx.CORS(isAllowed, true, httpx.JSONFallback(mux)), ReadHeaderTimeout: 10 * time.Second}
 
 	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() error { return consumer.Run(gctx) })
 	g.Go(func() error {
 		slog.Info("listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

@@ -102,12 +102,14 @@ class Notifier:
 
     async def _handle(self, msg: dict) -> None:
         direction = direction_of(msg)
-        monitor = self._config.monitors.get(msg["monitor_id"]) or {"id": msg["monitor_id"], "name": msg["monitor_id"], "target": "",
+        monitor = await self._config.find("monitors", msg["monitor_id"]) or {"id": msg["monitor_id"], "name": msg["monitor_id"], "target": "",
                                                                    "org_id": msg["org_id"]}
         now = self._clock()
+        incident = None
         if msg["to"] == "down":
-            await self._state.put(f"downsince:{monitor['id']}", {"at": now})
+            incident = await self._open_incident(monitor["id"], msg, now)
         elif msg["from"] == "down":
+            incident = await self._state.get(f"downsince:{monitor['id']}")  # captured before the delete: the recovered payload names the incident it closes (#374)
             await self._state.delete(f"downsince:{monitor['id']}")
             await self._clear_renotify(monitor["id"])  # whatever the rules, mute or flapping say
         if await self._flapping(msg, monitor, now):
@@ -116,7 +118,26 @@ class Notifier:
             return
         rules = [r for r in self._config.org_rules(msg["org_id"], "uptime") if rule_matches(r, monitor, direction)]
         for rule in rules:
-            await self._dispatch(rule, monitor, msg, direction, now)
+            await self._dispatch(rule, monitor, msg, direction, now, incident=incident)
+
+    async def _open_incident(self, monitor_id: str, msg: dict, now: float) -> dict:
+        """The open auto-incident's identity for webhook payloads (#374),
+        kept with downsince. First down wins, so flapping cannot drift
+        started_at; a down without the evaluator's incident_id (an old
+        producer) names no incident."""
+        key = f"downsince:{monitor_id}"
+        current = await self._state.get(key)
+        if current:
+            # common keeps its first (possibly DB-minted) incident while one
+            # is open; a second down must not rename it. Re-putting refreshes
+            # the TTL so an outage longer than the default window cannot
+            # expire the entry while the incident is still open.
+            await self._state.put(key, current)
+            return current
+        incident_id = msg.get("incident_id")
+        opened = {"at": now, "id": incident_id, "started_at": msg.get("at")} if incident_id else {"at": now}
+        await self._state.put(key, opened)
+        return opened
 
     async def _clear_renotify(self, monitor_id: str) -> None:
         for key in await self._state.keys("renotify:"):
@@ -135,10 +156,11 @@ class Notifier:
         if not flap["on"] and len(flap["edges"]) >= FLAP_EDGES:
             flap["on"] = True
             await self._state.put(key, flap)
+            opened = await self._state.get(f"downsince:{monitor['id']}")
             for rule in self._config.org_rules(msg["org_id"], "uptime"):
                 checks, on = rule_terms(rule)
                 if (not checks or monitor["id"] in checks or monitor.get("name") in checks) and "down" in on:
-                    await self._dispatch(rule, monitor, msg, "flapping", now, bypass_cooldown=True)
+                    await self._dispatch(rule, monitor, msg, "flapping", now, bypass_cooldown=True, incident=opened)
             return True
         if flap["on"] and len(flap["edges"]) <= 1:
             flap["on"] = False
@@ -179,9 +201,10 @@ class Notifier:
             _, failures = await self._status_of(monitor)
             msg = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, exit_id + ":down")), "monitor_id": monitor["id"], "org_id": org_id, "from": "down",
                    "to": "down", "cause": "", "consecutive_failures": failures, "at": iso(now)}
+            opened = await self._state.get(f"downsince:{monitor['id']}")
             for rule in self._config.org_rules(org_id, "uptime"):
                 if rule_matches(rule, monitor, "down"):
-                    await self._dispatch(rule, monitor, msg, "down", now)
+                    await self._dispatch(rule, monitor, msg, "down", now, incident=opened)
 
     async def sweep(self) -> None:
         """Exit flapping for monitors that have gone quiet (no transition
@@ -199,7 +222,8 @@ class Notifier:
                     status, _ = await self._status_of(monitor)
                     await self._exit_flapping(monitor, monitor["org_id"], now, status, redispatch=True)
 
-    async def _dispatch(self, rule: dict, monitor: dict, msg: dict, direction: str, now: float, bypass_cooldown: bool = False) -> None:
+    async def _dispatch(self, rule: dict, monitor: dict, msg: dict, direction: str, now: float, bypass_cooldown: bool = False,
+                        incident: dict | None = None) -> None:
         notify = rule.get("notify") or {}
         if monitor.get("muted"):
             return await self._record(rule, monitor, msg, direction, "suppressed", 0, now, None, "suppressed: monitor muted")
@@ -211,10 +235,10 @@ class Notifier:
             stamp = await self._state.get(cool_key)
             if stamp and now - stamp["at"] < cooldown:
                 return await self._record(rule, monitor, msg, direction, "suppressed", 0, now, None, "suppressed: cooldown")
-        subject, text, payload = self._compose(monitor, msg, direction, now)
+        subject, text, payload = self._compose(monitor, msg, direction, now, incident)
         sent_any = False
         for channel_id in notify.get("channel_ids") or []:
-            channel = self._config.channels.get(channel_id)
+            channel = await self._config.find("channels", channel_id)
             if channel is None or channel.get("health") == "unverified":
                 continue
             delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:{msg['id']}:{rule['id']}:{channel_id}:{direction}"))
@@ -301,7 +325,7 @@ class Notifier:
             touched += 1
         return touched
 
-    def _compose(self, monitor: dict, msg: dict, direction: str, now: float) -> tuple[str, str, dict]:
+    def _compose(self, monitor: dict, msg: dict, direction: str, now: float, incident: dict | None = None) -> tuple[str, str, dict]:
         name = monitor.get("name") or monitor["id"]
         link = f"{self._web}/dashboard/monitors/{monitor['id']}" if self._web else ""
         if direction == "recovered":
@@ -327,7 +351,7 @@ class Notifier:
             "monitor": {"id": monitor["id"], "name": name, "target": monitor.get("target", "")},
             "transition": {"from": msg.get("from"), "to": msg.get("to"), "at": msg.get("at", iso(now)), "cause": msg.get("cause", ""),
                            "consecutive_failures": msg.get("consecutive_failures", 0)},
-            "incident": None,
+            "incident": {"id": incident["id"], "started_at": incident.get("started_at") or iso(incident["at"])} if incident and incident.get("id") else None,
         }
         return subject, text, payload
 
@@ -372,14 +396,15 @@ class Notifier:
             msg = {"id": f"{stamp['transition_id']}-{int(now // every)}", "from": "down", "to": "down", "cause": "",
                    "consecutive_failures": 0, "at": iso(now)}
             msg["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, msg["id"]))
-            await self._dispatch(rule, monitor, msg, "renotify", now, bypass_cooldown=True)
+            opened = await self._state.get(f"downsince:{monitor_id}")
+            await self._dispatch(rule, monitor, msg, "renotify", now, bypass_cooldown=True, incident=opened)
             await self._state.put(key, {"at": now, "transition_id": stamp["transition_id"]})
             log.info("renotified", extra={"monitor_id": monitor_id, "down_for": minutes(now - since)})
 
     # ── channel verification and rule alerts ─────────────────────────────
 
     async def on_verify(self, msg: dict, request_id: str | None) -> None:
-        channel = self._config.channels.get(msg["channel_id"])
+        channel = await self._config.find("channels", msg["channel_id"])
         if channel is None:
             return
         delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:verify:{request_id or msg['requested_at']}"))
@@ -421,7 +446,7 @@ class Notifier:
         text = f"{rule['name']} {verb}{shown}: {rule.get('query_string', '')}"
         tick = transition_id or int(now)
         for channel_id in notify.get("channel_ids") or []:
-            channel = self._config.channels.get(channel_id)
+            channel = await self._config.find("channels", channel_id)
             if channel is None or channel.get("health") == "unverified":
                 continue
             delivery_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"upstat:rule:{rule['id']}:{channel_id}:{direction}:{tick}"))

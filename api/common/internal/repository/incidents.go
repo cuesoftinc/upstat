@@ -39,6 +39,7 @@ func GetIncident(ctx context.Context, tx pgx.Tx, id string) (*model.Incident, er
 // NewIncident declares an incident with the org's next INC number and its
 // first timeline entry.
 type NewIncident struct {
+	ID                                                 string // optional: caller-minted id (#374); empty uses the DB default
 	OrgID, Title, Commander, Source, Cause, FirstEntry string
 	FirstEntryPublic                                   bool
 	Sev                                                int
@@ -56,10 +57,10 @@ func CreateIncident(ctx context.Context, tx pgx.Tx, n NewIncident) (*model.Incid
 	if n.Services == nil {
 		n.Services = []string{}
 	}
-	inc, err := one(tx.QueryRow(ctx, `INSERT INTO incidents (org_id, number, title, sev, status, commander, source, monitor_id, cause,
+	inc, err := one(tx.QueryRow(ctx, `INSERT INTO incidents (id, org_id, number, title, sev, status, commander, source, monitor_id, cause,
 			services, started_at)
-		VALUES ($1, coalesce((SELECT max(number) FROM incidents WHERE org_id = $1), 0) + 1, $2, $3, 'investigating', $4, $5, $6, $7, $8, $9)
-		RETURNING `+incidentColumns, n.OrgID, n.Title, n.Sev, n.Commander, n.Source, n.MonitorID, n.Cause, n.Services, n.StartedAt), scanIncident)
+		VALUES (coalesce(nullif($10, '')::uuid, gen_random_uuid()), $1, coalesce((SELECT max(number) FROM incidents WHERE org_id = $1), 0) + 1, $2, $3, 'investigating', $4, $5, $6, $7, $8, $9)
+		RETURNING `+incidentColumns, n.OrgID, n.Title, n.Sev, n.Commander, n.Source, n.MonitorID, n.Cause, n.Services, n.StartedAt, n.ID), scanIncident)
 	if err != nil {
 		return nil, err
 	}

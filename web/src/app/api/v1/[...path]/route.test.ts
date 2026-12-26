@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GET, POST, targetFor } from "./route";
+import { GET, POST, QUERY_ROOTS, targetFor } from "./route";
 
 const ctx = (path: string[]) => ({ params: Promise.resolve({ path }) });
 
@@ -15,6 +16,19 @@ describe("/api/v1 proxy", () => {
     expect(targetFor(["rum", "summary"])).toBe("query");
     expect(targetFor(["monitors", "m1", "checks"])).toBe("common");
     expect(targetFor(["auth", "sso", "google"])).toBe("common");
+  });
+
+  it("matches the canonical query-roots contract", () => {
+    const contract = JSON.parse(
+      readFileSync(
+        new URL(
+          "../../../../../../contracts/query-roots.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    ) as { roots: string[] };
+    expect([...QUERY_ROOTS]).toEqual(contract.roots);
   });
 
   it("forwards method, path, query, body and the session headers", async () => {

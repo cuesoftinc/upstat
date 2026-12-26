@@ -2,11 +2,21 @@
 
 import { clsx } from "clsx";
 import { Flame } from "lucide-react";
+import Link from "next/link";
 import type { Slo } from "@/models";
+import { Button } from "@/components/ui/Button";
 
 export interface SLOCardProps {
   slo: Slo;
   className?: string;
+  /** When set, the card offers "Create burn-rate monitors" (#386). */
+  onCreateBurnRules?: (slo: Slo) => void;
+  /** The burn-rate monitors are being created: the button is disabled. */
+  burnRulesBusy?: boolean;
+  /** Both burn-rate monitors exist: the button is replaced by a link. */
+  burnRulesDone?: boolean;
+  /** Outcome of the last attempt (e.g. which window failed). */
+  burnRulesMessage?: string | null;
 }
 
 /** "3d" style age for the exhausted caption. */
@@ -37,7 +47,14 @@ function stateCaption(slo: Slo): string {
  * `flame` — §8.1 ratifies flame for burn-rate (the master's zap is the
  * design-side fix).
  */
-export function SLOCard({ slo, className }: SLOCardProps) {
+export function SLOCard({
+  slo,
+  className,
+  onCreateBurnRules,
+  burnRulesBusy = false,
+  burnRulesDone = false,
+  burnRulesMessage = null,
+}: SLOCardProps) {
   const budget = Math.max(0, Math.min(100, slo.budget_remaining_pct));
   return (
     <div
@@ -102,6 +119,35 @@ export function SLOCard({ slo, className }: SLOCardProps) {
       <span className="text-[12px] tabular-nums text-text-2">
         {stateCaption(slo)}
       </span>
+
+      {burnRulesDone ? (
+        <span className="text-[12px] text-text-2" data-testid="burn-rules-done">
+          Burn-rate monitors created.{" "}
+          <Link href="/dashboard/monitors" className="underline">
+            Add a notification channel
+          </Link>
+        </span>
+      ) : (
+        onCreateBurnRules && (
+          <Button
+            kind="quiet"
+            size="sm"
+            className="self-start"
+            disabled={burnRulesBusy}
+            onClick={() => onCreateBurnRules(slo)}
+            data-testid="create-burn-rules"
+          >
+            {burnRulesBusy
+              ? "Creating burn-rate monitors…"
+              : "Create burn-rate monitors"}
+          </Button>
+        )
+      )}
+      {burnRulesMessage && (
+        <p role="status" className="text-[12px] text-text-2">
+          {burnRulesMessage}
+        </p>
+      )}
     </div>
   );
 }

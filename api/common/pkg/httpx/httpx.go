@@ -45,8 +45,9 @@ func JSONFallback(mux *http.ServeMux) http.Handler {
 		}
 		h, pattern := mux.Handler(r)
 		if pattern != "" {
-			r.Pattern = pattern
-			h.ServeHTTP(w, r)
+			// The mux serves a matched route itself: only ServeMux.ServeHTTP
+			// sets the wildcard path values, which Handler(r) drops.
+			mux.ServeHTTP(w, r)
 			return
 		}
 		s := &statusOnly{ResponseWriter: w}

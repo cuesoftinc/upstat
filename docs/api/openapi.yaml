@@ -179,6 +179,7 @@ paths:
         "429": { description: rate_limited (too many queries in flight), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "500": { description: internal, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { description: timeout, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: backend_unavailable (api/query unreachable via api/common forwarding), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/query:
     post:
       tags: [query]
@@ -194,6 +195,7 @@ paths:
         "429": { description: rate_limited (too many queries in flight), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "500": { description: internal, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "504": { description: timeout, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "502": { description: backend_unavailable (api/query unreachable via api/common forwarding), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
   /v1/logs:
     get:
       tags: [query]
@@ -495,6 +497,18 @@ paths:
         "401": { description: internal callers only, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "500": { description: internal, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "503": { description: internal auth is not configured, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /internal/pubsub:
+    post:
+      tags: [internal]
+      summary: Pub/Sub push endpoint on api/common and api/analytics; registered only when BUS_DRIVER=pubsub
+      description: "The standard push body ({message:{data,attributes,messageId,publishTime,orderingKey},subscription}) carries one bus envelope. The Google OIDC token must have audience PUBSUB_PUSH_AUDIENCE and a verified email equal to PUBSUB_PUSH_INVOKER_EMAIL. Answers 204 whenever the Kafka consumer would have committed the offset (handled, recorded as failed, contract violation, not ours, malformed body); 5xx only when the work did not finish, so Pub/Sub redelivers."
+      security: [{ pubsubPushToken: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        "204": { description: message acknowledged }
+        "401": { description: missing or invalid push token, content: { application/json: { schema: { $ref: "#/components/schemas/JobError" } } } }
+        "403": { description: caller is not the configured push invoker, content: { application/json: { schema: { $ref: "#/components/schemas/JobError" } } } }
+        "503": { description: push auth is not configured, or the work was interrupted and Pub/Sub should redeliver, content: { application/json: { schema: { $ref: "#/components/schemas/JobError" } } } }
   /check:
     post:
       tags: [internal]
@@ -624,6 +638,7 @@ components:
     ingestKey: { type: apiKey, in: header, name: Upstat-Ingest-Key, description: "Property public key used by OTLP exporters; Authorization: Bearer is accepted as a fallback." }
     internalToken: { type: apiKey, in: header, name: X-Internal-Token, description: "Shared INTERNAL_TOKEN for service-to-service routes" }
     internalIdToken: { type: http, scheme: bearer, bearerFormat: "Google ID token whose verified email is in the target service's configured invoker list (INTERNAL_INVOKERS or PROBE_INVOKERS)" }
+    pubsubPushToken: { type: http, scheme: bearer, bearerFormat: "Google ID token of the Pub/Sub push service account (PUBSUB_PUSH_INVOKER_EMAIL) for audience PUBSUB_PUSH_AUDIENCE" }
     schedulerToken: { type: http, scheme: bearer, bearerFormat: "Google ID token for the configured scheduler invoker" }
   responses:
     RateLimited:

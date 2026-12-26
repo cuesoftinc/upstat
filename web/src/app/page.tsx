@@ -7,7 +7,7 @@ import { HomeView } from "@/components/home/HomeView";
  * from the registry via the home controller.
  */
 
-const TITLE = "Upstat — all your telemetry, one open platform";
+const TITLE = { absolute: "Upstat — all your telemetry, one open platform" };
 const DESCRIPTION =
   "Uptime, RUM, metrics, logs, traces, dashboards, alerts, SLOs and status pages — one open-source platform, OTel-native and ClickHouse-fast.";
 
