@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -108,19 +109,31 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stmt := strings.TrimSpace(string(body))
 	f.mu.Lock()
 	f.statements = append(f.statements, stmt)
+	count := f.countsLocked(stmt)
+	userCount := f.userCount
 	f.mu.Unlock()
 	switch {
 	case strings.HasPrefix(stmt, "SELECT count() FROM schema_migration"):
-		n := "0"
-		for version, count := range f.counts {
-			if strings.Contains(stmt, "'"+version+"'") {
-				n = count
-			}
-		}
-		_, _ = w.Write([]byte(n + "\n"))
+		_, _ = w.Write([]byte(count + "\n"))
 	case strings.HasPrefix(stmt, "SELECT count() FROM system.users"):
-		_, _ = w.Write([]byte(f.userCount + "\n"))
+		_, _ = w.Write([]byte(userCount + "\n"))
 	}
+}
+
+func (f *fakeClickHouse) countsLocked(stmt string) string {
+	n := "0"
+	for version, count := range f.counts {
+		if strings.Contains(stmt, "'"+version+"'") {
+			n = count
+		}
+	}
+	return n
+}
+
+func (f *fakeClickHouse) setCounts(counts map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counts = counts
 }
 
 func (f *fakeClickHouse) saw(substr string) bool {
@@ -436,6 +449,13 @@ func TestApplyWaitsForAnIdleServiceToWake(t *testing.T) {
 // a fake ClickHouse: the second call must make no ClickHouse call at all.
 func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 	admin := testenv.Require(t, "TEST_DATABASE_URL")
+	adminURL, err := neturl.Parse(admin)
+	if err != nil {
+		t.Fatalf("TEST_DATABASE_URL %q: %v", admin, err)
+	}
+	if adminURL.Path != "/postgres" {
+		t.Fatalf("TEST_DATABASE_URL %q must name the /postgres database, got %q", admin, adminURL.Path)
+	}
 	ctx := context.Background()
 	root, err := pgxpool.New(ctx, admin)
 	if err != nil {
@@ -447,7 +467,7 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 	// non-superuser app role that owns the database, as in production, so
 	// permission errors are not masked by superuser rights.
 	for _, stmt := range []string{
-		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_app') THEN CREATE ROLE upstat_app LOGIN PASSWORD 'app'; END IF; END $$`,
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_app') THEN BEGIN CREATE ROLE upstat_app LOGIN PASSWORD 'app'; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; END IF; END $$`,
 		`CREATE DATABASE ` + name + ` OWNER upstat_app`,
 	} {
 		if _, err := root.Exec(ctx, stmt); err != nil {
@@ -461,18 +481,21 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 			r.Close()
 		}
 	})
-	url := strings.Replace(strings.Replace(admin, "postgres:postgres@", "upstat_app:app@", 1), "/postgres?", "/"+name+"?", 1)
-	if url == admin {
-		url = strings.Replace(admin, "/postgres", "/"+name, 1)
-	}
-	if url == admin {
-		t.Fatalf("TEST_DATABASE_URL %q has no /postgres database to replace", admin)
-	}
-	pool, err := pgxpool.New(ctx, url)
+	appURL := *adminURL
+	appURL.User = neturl.UserPassword("upstat_app", "app")
+	appURL.Path = "/" + name
+	pool, err := pgxpool.New(ctx, appURL.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	var currentDB, currentUser string
+	if err := pool.QueryRow(ctx, `SELECT current_database()::text, current_user::text`).Scan(&currentDB, &currentUser); err != nil {
+		t.Fatal(err)
+	}
+	if currentDB != name || currentUser != "upstat_app" {
+		t.Fatalf("connected to database %q as %q; want %q as upstat_app", currentDB, currentUser, name)
+	}
 	if err := Apply(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -530,11 +553,11 @@ func TestApplyClickHouseSkipsClickHouseWhenCurrent(t *testing.T) {
 
 	// S1: with a query user and ClickHouse already holding every file
 	// (count>0), DDL is skipped but Postgres is backfilled.
-	fake.counts = map[string]string{
+	fake.setCounts(map[string]string{
 		"clickhouse/0001_telemetry.sql":    "1",
 		"clickhouse/0002_tenancy.sql":      "1",
 		"clickhouse/0003_row_policies.sql": "1",
-	}
+	})
 	if _, err := pool.Exec(ctx, `DELETE FROM schema_migration WHERE version LIKE 'clickhouse/%'`); err != nil {
 		t.Fatal(err)
 	}
