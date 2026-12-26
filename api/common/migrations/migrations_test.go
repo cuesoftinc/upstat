@@ -29,16 +29,15 @@ func TestStatementsSplitOnTerminators(t *testing.T) {
 
 // TestClickHouseApplies runs the telemetry migrations against a real
 // ClickHouse (CLICKHOUSE_TEST_URL, e.g. http://localhost:8123/?database=upstat)
-// twice: the second pass re-checks ClickHouse's own ledger and is a no-op.
+// in three passes: an empty ledger applies the files; a second empty ledger
+// re-runs against ClickHouse's own schema_migration (already applied, no DDL);
+// the first ledger is now current, so the third pass short-circuits.
 func TestClickHouseApplies(t *testing.T) {
 	url := testenv.Require(t, "CLICKHOUSE_TEST_URL")
 	ch := &ClickHouse{URL: url, User: os.Getenv("CLICKHOUSE_TEST_USER"), Password: os.Getenv("CLICKHOUSE_TEST_PASSWORD")}
-	for range 2 {
-		pending, err := pendingClickHouse(context.Background(), &fakeLedger{}, ch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ch.applyPending(context.Background(), pending, func(string) error { return nil }); err != nil {
+	ledger := &fakeLedger{}
+	for _, l := range []*fakeLedger{ledger, &fakeLedger{}, ledger} {
+		if _, err := applyClickHouse(context.Background(), l, ch); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -190,16 +189,8 @@ func (l *fakeLedger) has(version string) bool {
 
 func startApply(t *testing.T, ledger *fakeLedger, ch *ClickHouse) error {
 	t.Helper()
-	pending, err := pendingClickHouse(context.Background(), ledger, ch)
-	if err != nil {
-		return err
-	}
-	if len(pending) == 0 {
-		return nil
-	}
-	return ch.applyPending(context.Background(), pending, func(name string) error {
-		return ledger.record(context.Background(), name)
-	})
+	_, err := applyClickHouse(context.Background(), ledger, ch)
+	return err
 }
 
 func TestRowPoliciesBindToTheQueryUser(t *testing.T) {

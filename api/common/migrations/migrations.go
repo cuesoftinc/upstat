@@ -149,23 +149,36 @@ func ApplyClickHouse(ctx context.Context, pool *pgxpool.Pool, c *ClickHouse) ([]
 	}
 	var pending []string
 	err := withMigrationLock(ctx, pool, func(conn *pgxpool.Conn) error {
-		ledger := postgresLedger{conn: conn}
 		var err error
-		pending, err = pendingClickHouse(ctx, ledger, c)
-		if err != nil {
-			return err
-		}
-		if len(pending) == 0 {
-			return nil
-		}
-		return c.applyPending(ctx, pending, func(name string) error {
-			if err := ledger.record(ctx, name); err != nil {
-				return fmt.Errorf("recording clickhouse migration %s in postgres: %w", name, err)
-			}
-			return nil
-		})
+		pending, err = applyClickHouse(ctx, postgresLedger{conn: conn}, c)
+		return err
 	})
 	return pending, err
+}
+
+// applyClickHouse decides from the ledger whether anything is pending and, only
+// when it is, applies those files and records each in the ledger. Keeping the
+// short-circuit here means the tests without a Postgres pool exercise the same
+// ordering as production. ApplyClickHouse adds the nil guards and the
+// validQueryUser check, then holds the advisory lock around this call with the
+// postgresLedger.
+func applyClickHouse(ctx context.Context, ledger migrationLedger, c *ClickHouse) ([]string, error) {
+	pending, err := pendingClickHouse(ctx, ledger, c)
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) == 0 {
+		return pending, nil
+	}
+	if err := c.applyPending(ctx, pending, func(name string) error {
+		if err := ledger.record(ctx, name); err != nil {
+			return fmt.Errorf("recording clickhouse migration %s in postgres: %w", name, err)
+		}
+		return nil
+	}); err != nil {
+		return pending, err
+	}
+	return pending, nil
 }
 
 func pendingClickHouse(ctx context.Context, ledger migrationLedger, ch *ClickHouse) ([]string, error) {
