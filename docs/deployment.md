@@ -26,7 +26,8 @@ snapshot objects in the bucket plus `upstat.config.changed` (S-8).
 ClickHouse migrations are recorded in the Postgres ledger (#401, sub-issue
 of #333): Postgres is authoritative for "is ClickHouse current?", so a
 matching restore of Postgres without ClickHouse will not re-apply them —
-restore both together, or delete the `clickhouse/%` rows to force a re-run.
+restore both together, or delete the `clickhouse/%` rows and the matching
+rows in ClickHouse's `schema_migration` to force a re-run.
 The reverse self-heals: Postgres older or empty while ClickHouse is current
 backfills from ClickHouse's own ledger on the next start. The first deploy
 after #401 backfills those rows with one wake. Later cold starts make no
