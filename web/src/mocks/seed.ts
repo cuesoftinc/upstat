@@ -283,7 +283,7 @@ export function buildSeed(now: number): MockDb {
       active: true,
       status: "up",
       muted: false,
-      interval_seconds: 30,
+      interval_seconds: 60,
       timeout_seconds: 5,
       failure_threshold: 3,
       consecutive_failures: 0,
@@ -319,7 +319,7 @@ export function buildSeed(now: number): MockDb {
       active: true,
       status: "up", // recovered — INC-42 is MONITORING
       muted: false,
-      interval_seconds: 30,
+      interval_seconds: 60,
       timeout_seconds: 5,
       failure_threshold: 3,
       consecutive_failures: 0,

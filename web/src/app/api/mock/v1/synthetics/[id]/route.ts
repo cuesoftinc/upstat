@@ -34,6 +34,7 @@ export async function PATCH(req: Request, { params }: Params) {
             : { kind: "wait", wait_ms: s.wait_ms! },
       ) as SyntheticCheckInput["steps"]),
     browser: body.browser === undefined ? check.browser : body.browser,
+    interval_seconds: body.interval_seconds,
   };
   const invalid = validateCheckInput(merged);
   if (invalid) return jsonError(422, invalid.code, invalid.message);

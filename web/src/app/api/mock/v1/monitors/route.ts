@@ -2,7 +2,7 @@ import type { Monitor } from "@/models";
 import { jsonError, jsonOk, readJson } from "@/mocks/http";
 import { getDb } from "@/mocks/store";
 import { iso } from "@/lib/format";
-import { nextId } from "@/mocks/util";
+import { nextId, validateInterval } from "@/mocks/util";
 
 /** GET /v1/monitors — uptime checks list (pages.md B7). */
 export async function GET() {
@@ -20,6 +20,8 @@ export async function POST(req: Request) {
     return jsonError(409, "name_taken", "a monitor with this name exists");
   }
   const interval = body.interval_seconds ?? 60;
+  const invalid = validateInterval(interval);
+  if (invalid) return jsonError(422, invalid.code, invalid.message);
   const timeout = body.timeout_seconds ?? 10;
   if (timeout >= interval) {
     return jsonError(

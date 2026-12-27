@@ -2,6 +2,7 @@ import type { Monitor } from "@/models";
 import { jsonError, jsonOk, notFound, readJson } from "@/mocks/http";
 import { getDb } from "@/mocks/store";
 import { iso } from "@/lib/format";
+import { validateInterval } from "@/mocks/util";
 
 export async function GET(
   _req: Request,
@@ -21,6 +22,10 @@ export async function PATCH(
   if (!monitor) return notFound("monitor");
   const body = await readJson<Partial<Monitor>>(req);
   if (!body) return jsonError(400, "bad_shape", "malformed JSON body");
+  if (body.interval_seconds !== undefined) {
+    const invalid = validateInterval(body.interval_seconds);
+    if (invalid) return jsonError(422, invalid.code, invalid.message);
+  }
   if (body.name !== undefined) monitor.name = body.name;
   if (body.target !== undefined) monitor.target = body.target;
   if (body.type !== undefined) monitor.type = body.type;

@@ -16,7 +16,7 @@ import {
 } from "@/models";
 import { iso } from "@/lib/format";
 import { hashSeed, mulberry32 } from "@/lib/random";
-import { nextId } from "./util";
+import { nextId, validateInterval } from "./util";
 
 export const SYNTHETIC_VIEWPORTS = ["1440x900", "768x1024", "390x844"] as const;
 
@@ -77,7 +77,9 @@ export function validateCheckInput(
       };
     }
   }
-  return null;
+  return input.interval_seconds === undefined
+    ? null
+    : validateInterval(input.interval_seconds);
 }
 
 /** Normalize builder inputs into stored steps (ids + derived summaries). */
