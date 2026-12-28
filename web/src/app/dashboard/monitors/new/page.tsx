@@ -7,7 +7,11 @@ import { clsx } from "clsx";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
-import type { AlertSignal, MonitorType } from "@/models";
+import {
+  CHECK_INTERVAL_OPTIONS,
+  type AlertSignal,
+  type MonitorType,
+} from "@/models";
 import { useAlertsController } from "@/controllers/alerts";
 import { useMonitorsController } from "@/controllers/monitors";
 import { RuleEditor, SIGNAL_LABELS, type RuleInput } from "../rule-editor";
@@ -155,11 +159,7 @@ export default function NewMonitorPage() {
               <label className="flex flex-col gap-1 text-[13px]">
                 <span className="text-text-2">Interval</span>
                 <Select
-                  options={[
-                    { value: "30", label: "30s" },
-                    { value: "60", label: "60s" },
-                    { value: "300", label: "5m" },
-                  ]}
+                  options={CHECK_INTERVAL_OPTIONS}
                   value={interval}
                   onValueChange={setIntervalSec}
                   aria-label="Interval"

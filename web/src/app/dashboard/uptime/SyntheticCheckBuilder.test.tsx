@@ -134,6 +134,19 @@ describe("browser checks unavailable (#387)", () => {
     expect(push).toHaveBeenCalledWith("/dashboard/uptime/mon_new");
   });
 
+  it("offers HTTP check intervals from 60 s to 24 h", async () => {
+    const user = userEvent.setup();
+    render(<SyntheticCheckBuilder />);
+    await user.click(screen.getByRole("tab", { name: "HTTP" }));
+    await user.click(screen.getByRole("combobox", { name: "Interval" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "60s",
+      "5m",
+      "1h",
+      "24h",
+    ]);
+  });
+
   it("keeps existing browser configuration visible while blocking save and run", () => {
     render(<SyntheticCheckBuilder editing={browserCheck} />);
     expect(screen.getByDisplayValue("https://example.com/")).toBeDisabled();

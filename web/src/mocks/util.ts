@@ -20,6 +20,18 @@ export function stepLabel(stepMs: number): string {
   return `${Math.round(stepMs / SECOND)}s`;
 }
 
+/** Same bounds and message as checkMonitor and checkSynthetic in the API. */
+export function validateInterval(
+  seconds: number,
+): { code: string; message: string } | null {
+  return seconds >= 60 && seconds <= 86400
+    ? null
+    : {
+        code: "invalid_interval",
+        message: "interval must be between 60 seconds and 24 hours",
+      };
+}
+
 let idCounter = 0;
 /** Monotonic ids — stable ordering inside one mock-server lifetime. */
 export function nextId(prefix: string): string {

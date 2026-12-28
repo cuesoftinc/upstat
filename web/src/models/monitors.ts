@@ -4,6 +4,14 @@ export type MonitorStatus = "up" | "down" | "pending" | "nodata" | "paused";
 
 export type MonitorType = "website" | "server" | "api" | "blog";
 
+/** The API accepts 60 s to 24 h. */
+export const CHECK_INTERVAL_OPTIONS = [
+  { value: "60", label: "60s" },
+  { value: "300", label: "5m" },
+  { value: "3600", label: "1h" },
+  { value: "86400", label: "24h" },
+];
+
 export interface Monitor {
   id: string;
   name: string;

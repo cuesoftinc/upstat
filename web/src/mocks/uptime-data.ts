@@ -57,7 +57,7 @@ export function monitorHistory(
 
   const recentChecks: CheckResult[] = [];
   if (!paused && !pending) {
-    const interval = Math.max(monitor.interval_seconds * 1000, 30_000);
+    const interval = Math.max(monitor.interval_seconds * 1000, 60_000);
     for (let i = 0; i < 120; i++) {
       const t = now - i * interval;
       const r = mulberry32(hashSeed(`check:${monitor.id}:${i}`));

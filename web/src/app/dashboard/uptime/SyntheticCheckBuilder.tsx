@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/Select";
 import { Switch } from "@/components/ui/Switch";
 import { SyntheticStepRow } from "@/components/ui/SyntheticStepRow";
 import {
+  CHECK_INTERVAL_OPTIONS,
   stepSummary,
   type BrowserCheckConfig,
   type HttpStepMethod,
@@ -337,11 +338,7 @@ export function SyntheticCheckBuilder({
               <label className="flex flex-col gap-1 text-[13px]">
                 <span className="text-text-2">Interval</span>
                 <Select
-                  options={[
-                    { value: "30", label: "30s" },
-                    { value: "60", label: "60s" },
-                    { value: "300", label: "5m" },
-                  ]}
+                  options={CHECK_INTERVAL_OPTIONS}
                   value={httpInterval}
                   onValueChange={setHttpInterval}
                   aria-label="Interval"
