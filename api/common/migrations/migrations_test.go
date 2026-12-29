@@ -10,6 +10,7 @@ import (
 	neturl "net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,17 +29,91 @@ func TestStatementsSplitOnTerminators(t *testing.T) {
 }
 
 // TestClickHouseApplies runs the telemetry migrations against a real
-// ClickHouse (CLICKHOUSE_TEST_URL, e.g. http://localhost:8123/?database=upstat)
-// in three passes: an empty ledger applies the files; a second empty ledger
-// re-runs against ClickHouse's own schema_migration (already applied, no DDL);
-// the first ledger is now current, so the third pass short-circuits.
+// ClickHouse (CLICKHOUSE_TEST_URL, e.g. http://localhost:8123/) in a
+// throwaway database, in three passes with two ledgers: an empty ledger
+// applies the files and records them in both ledgers; a second empty ledger
+// runs against ClickHouse's own schema_migration, which marks the files
+// applied, so Postgres is backfilled without a second ClickHouse ledger row;
+// the first ledger is now current, so the third pass short-circuits with
+// nothing pending and the ledgers unchanged.
 func TestClickHouseApplies(t *testing.T) {
-	url := testenv.Require(t, "CLICKHOUSE_TEST_URL")
-	ch := &ClickHouse{URL: url, User: os.Getenv("CLICKHOUSE_TEST_USER"), Password: os.Getenv("CLICKHOUSE_TEST_PASSWORD")}
-	ledger := &fakeLedger{}
-	for _, l := range []*fakeLedger{ledger, &fakeLedger{}, ledger} {
-		if _, err := applyClickHouse(context.Background(), l, ch); err != nil {
+	base := testenv.Require(t, "CLICKHOUSE_TEST_URL")
+	user, pass := os.Getenv("CLICKHOUSE_TEST_USER"), os.Getenv("CLICKHOUSE_TEST_PASSWORD")
+	ctx := context.Background()
+	u, err := neturl.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := fmt.Sprintf("upstat_test_%d", rand.Int63())
+	adminURL := *u
+	adminQuery := adminURL.Query()
+	adminQuery.Del("database")
+	adminURL.RawQuery = adminQuery.Encode()
+	admin := &ClickHouse{URL: adminURL.String(), User: user, Password: pass}
+	admin.defaults()
+	if err := admin.exec(ctx, "CREATE DATABASE "+db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.exec(context.Background(), "DROP DATABASE IF EXISTS "+db); err != nil {
+			t.Logf("dropping throwaway database %s: %v", db, err)
+		}
+	})
+	dbURL := *u
+	dbQuery := dbURL.Query()
+	dbQuery.Set("database", db)
+	dbURL.RawQuery = dbQuery.Encode()
+	ch := &ClickHouse{URL: dbURL.String(), User: user, Password: pass}
+	ch.defaults()
+
+	first := &fakeLedger{}
+	applied := []string{"clickhouse/0001_telemetry.sql", "clickhouse/0002_tenancy.sql"}
+	deferred := "clickhouse/0003_row_policies.sql"
+	for i, l := range []*fakeLedger{first, &fakeLedger{}, first} {
+		pending, err := applyClickHouse(ctx, l, ch)
+		if err != nil {
+			t.Fatalf("pass %d: %v", i+1, err)
+		}
+		if i == 2 {
+			if len(pending) != 0 {
+				t.Fatalf("pass 3 pending = %v; want none when the ledger is current", pending)
+			}
+		} else if !slices.Equal(pending, applied) {
+			t.Fatalf("pass %d pending = %v; want %v", i+1, pending, applied)
+		}
+		for _, name := range applied {
+			if !l.has(name) {
+				t.Errorf("pass %d: %s was not recorded in the postgres ledger", i+1, name)
+			}
+		}
+		if l.has(deferred) {
+			t.Errorf("pass %d: %s was recorded without a query user", i+1, deferred)
+		}
+		assertClickHouseLedger(t, ctx, ch, applied, deferred)
+	}
+}
+
+// assertClickHouseLedger checks ClickHouse's own ledger has exactly one row
+// per applied file and none for the deferred row-policy file. The ledger
+// engine does not dedupe, so a count of 2 would mean a duplicate insert.
+func assertClickHouseLedger(t *testing.T, ctx context.Context, ch *ClickHouse, applied []string, deferred string) {
+	t.Helper()
+	want := make(map[string]int, len(applied)+1)
+	for _, name := range applied {
+		want[name] = 1
+	}
+	want[deferred] = 0
+	for name, n := range want {
+		got, err := ch.query(ctx, fmt.Sprintf(`SELECT count() FROM schema_migration WHERE version = '%s'`, name))
+		if err != nil {
 			t.Fatal(err)
+		}
+		count, err := countOf(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count != n {
+			t.Errorf("clickhouse ledger has %d rows for %s; want %d", count, name, n)
 		}
 	}
 }
