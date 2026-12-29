@@ -132,3 +132,38 @@ async def test_self_host_may_reach_private_targets():
 async def test_email_without_a_key_is_not_retried():
     out = await sender(lambda r: httpx.Response(200), Resolver([PUBLIC])).deliver({"id": "c", "kind": "email", "target": "a@b.c"}, "d", {}, "s", "t")
     assert not out.delivered and out.retry is False
+
+
+SLACK = {"id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6e", "kind": "webhook", "target": "https://hooks.slack.com/services/T000/B000/xyz", "secret": "k"}
+MONITOR_PAYLOAD = {
+    "version": 1, "event": "monitor.down", "monitor": {"id": "m1", "name": "API", "target": "https://api.example.com"},
+    "transition": {"from": "up", "to": "down", "at": "2026-12-28T10:05:00Z", "cause": "timeout", "consecutive_failures": 3},
+    "incident": {"id": "i1", "started_at": "2026-12-28T10:00:00Z"},
+}
+MONITOR_TEXT = "API is down (timeout) after 3 failed checks.\nhttps://upstat.example/dashboard/monitors/m1"
+
+
+def test_a_slack_webhook_gets_a_text_message_with_the_duration():
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request)
+        return httpx.Response(200, text="ok")
+
+    out = asyncio.run(sender(handler, Resolver([PUBLIC])).deliver(SLACK, "d", MONITOR_PAYLOAD, "s", MONITOR_TEXT))
+    assert out.delivered
+    [req] = calls
+    assert json.loads(req.content) == {"text": MONITOR_TEXT + "\nDuration: 5m 0s"}
+
+
+def test_other_webhooks_keep_the_versioned_envelope():
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request)
+        return httpx.Response(200)
+
+    out = asyncio.run(sender(handler, Resolver([PUBLIC])).deliver(CH, "d", MONITOR_PAYLOAD, "s", MONITOR_TEXT))
+    assert out.delivered
+    [req] = calls
+    assert json.loads(req.content) == MONITOR_PAYLOAD
