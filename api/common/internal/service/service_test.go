@@ -134,7 +134,7 @@ func newEnv(t *testing.T) *env {
 	defer root.Close()
 	name := fmt.Sprintf("upstat_test_%d", rand.Int63())
 	for _, stmt := range []string{
-		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_app') THEN CREATE ROLE upstat_app LOGIN PASSWORD 'app'; END IF; END $$`,
+		`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'upstat_app') THEN BEGIN CREATE ROLE upstat_app LOGIN PASSWORD 'app'; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END; END IF; END $$`,
 		`CREATE DATABASE ` + name + ` OWNER upstat_app`,
 	} {
 		if _, err := root.Exec(ctx, stmt); err != nil {
