@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/cuesoftinc/upstat/api/common/internal/model"
@@ -68,7 +69,13 @@ func (s *Services) OnTransition(ctx context.Context, data json.RawMessage) error
 			if cause == "" {
 				cause = "failing"
 			}
-			_, err = repository.CreateIncident(ctx, tx, repository.NewIncident{ID: m.IncidentID, OrgID: m.OrgID, Title: name + " is down", Sev: 2,
+			incidentID := ""
+			if id, err := uuid.Parse(m.IncidentID); err == nil {
+				incidentID = id.String()
+			} else if m.IncidentID != "" {
+				slog.WarnContext(ctx, "transition incident id is not a UUID; using the database default", "monitor_id", m.MonitorID, "incident_id", m.IncidentID)
+			}
+			_, err = repository.CreateIncident(ctx, tx, repository.NewIncident{ID: incidentID, OrgID: m.OrgID, Title: name + " is down", Sev: 2,
 				Commander: "Upstat", Source: "monitor", MonitorID: &monitorID, Cause: cause, StartedAt: m.At,
 				FirstEntry:       fmt.Sprintf("%s went down (%s) after %d consecutive failed checks", name, cause, m.ConsecutiveFailures),
 				FirstEntryPublic: true})

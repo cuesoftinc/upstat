@@ -364,6 +364,25 @@ func TestTransitionForADeletedMonitorIsDropped(t *testing.T) {
 	}
 }
 
+// The bus contract refuses a malformed incident id; a producer that skips it
+// must not keep the incident from opening.
+func TestTransitionWithMalformedIncidentIDOpensAnIncident(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	m, _ := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("Homepage"), Target: ptr("https://example.com")})
+	if err := e.s.OnTransition(ctx, transitionIncident(m, c.OrgID, 1, "pending", "down", "not-a-uuid")); err != nil {
+		t.Fatalf("malformed incident id: %v; want the database default instead", err)
+	}
+	incidents, err := e.s.ListIncidents(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incidents) != 1 || incidents[0].ID == "" || incidents[0].Status != "investigating" {
+		t.Fatalf("incidents %+v; want one open incident", incidents)
+	}
+}
+
 type errString string
 
 func (e errString) Error() string { return string(e) }
