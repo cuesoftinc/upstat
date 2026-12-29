@@ -71,13 +71,15 @@ def address_allowed(ip: str) -> bool:
 
 def slack_body(payload: dict, text: str) -> dict:
     """Slack incoming webhooks need a text field and reject the versioned
-    envelope. The text gains how long the incident has been open."""
+    envelope. Slack reads &, < and > as markup, and monitor names are typed by
+    users, so they are escaped. A recovery gains how long the incident lasted."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     incident, transition = payload.get("incident") or {}, payload.get("transition") or {}
     started, at = incident.get("started_at"), transition.get("at")
-    if started and at:
+    if payload.get("event") == "monitor.recovered" and started and at:
         try:
             seconds = int((datetime.fromisoformat(at.replace("Z", "+00:00")) - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds())
-        except ValueError:
+        except (ValueError, TypeError):  # unparsable, or one time has a zone and the other does not
             seconds = None
         if seconds is not None:
             minutes, secs = divmod(max(seconds, 0), 60)

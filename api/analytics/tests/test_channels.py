@@ -141,19 +141,42 @@ MONITOR_PAYLOAD = {
     "incident": {"id": "i1", "started_at": "2026-12-28T10:00:00Z"},
 }
 MONITOR_TEXT = "API is down (timeout) after 3 failed checks.\nhttps://upstat.example/dashboard/monitors/m1"
+RECOVERED_PAYLOAD = {
+    "version": 1, "event": "monitor.recovered", "monitor": {"id": "m1", "name": "API", "target": "https://api.example.com"},
+    "transition": {"from": "down", "to": "up", "at": "2026-12-28T10:05:00Z", "cause": "", "consecutive_failures": 0},
+    "incident": {"id": "i1", "started_at": "2026-12-28T10:00:00Z"},
+}
+RECOVERED_TEXT = "API recovered.\nhttps://upstat.example/dashboard/monitors/m1"
 
 
-def test_a_slack_webhook_gets_a_text_message_with_the_duration():
+def slack_request(payload: dict, text: str) -> dict:
     calls = []
 
     def handler(request: httpx.Request):
         calls.append(request)
         return httpx.Response(200, text="ok")
 
-    out = asyncio.run(sender(handler, Resolver([PUBLIC])).deliver(SLACK, "d", MONITOR_PAYLOAD, "s", MONITOR_TEXT))
+    out = asyncio.run(sender(handler, Resolver([PUBLIC])).deliver(SLACK, "d", payload, "s", text))
     assert out.delivered
     [req] = calls
-    assert json.loads(req.content) == {"text": MONITOR_TEXT + "\nDuration: 5m 0s"}
+    return json.loads(req.content)
+
+
+def test_a_slack_webhook_gets_a_text_message_with_the_duration():
+    assert slack_request(RECOVERED_PAYLOAD, RECOVERED_TEXT) == {"text": RECOVERED_TEXT + "\nDuration: 5m 0s"}
+
+
+def test_a_slack_down_alert_gets_no_duration_line():
+    assert slack_request(MONITOR_PAYLOAD, MONITOR_TEXT) == {"text": MONITOR_TEXT}
+
+
+def test_slack_text_escapes_markup_so_a_monitor_name_cannot_mention_the_channel():
+    assert slack_request(MONITOR_PAYLOAD, "<!channel> A & B <x> is down") == {"text": "&lt;!channel&gt; A &amp; B &lt;x&gt; is down"}
+
+
+def test_a_slack_alert_is_still_delivered_when_one_time_has_a_zone_and_the_other_does_not():
+    payload = {**RECOVERED_PAYLOAD, "incident": {"id": "i1", "started_at": "2026-12-28T10:00:00"}}
+    assert slack_request(payload, RECOVERED_TEXT) == {"text": RECOVERED_TEXT}
 
 
 def test_other_webhooks_keep_the_versioned_envelope():
