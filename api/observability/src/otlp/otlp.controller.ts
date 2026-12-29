@@ -66,9 +66,26 @@ export class OtlpController {
       contentType,
       req.headers["content-encoding"] as string | undefined,
     );
+    if (out.status >= 400)
+      throw new ApiError(
+        out.status,
+        "bad_request",
+        "The collector refused this payload",
+        reason(out.body),
+      );
     res.status(out.status).type(out.contentType).send(out.body);
   }
 }
+
+/** The collector's own message, when it answered in JSON. */
+const reason = (body: Buffer): { reason?: string } => {
+  try {
+    const { message } = JSON.parse(body.toString()) as { message?: unknown };
+    return typeof message === "string" ? { reason: message } : {};
+  } catch {
+    return {};
+  }
+};
 
 export const bearer = (header?: string): string | undefined => {
   const [scheme, token] = (header ?? "").split(" ");

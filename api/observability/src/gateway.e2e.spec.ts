@@ -70,7 +70,7 @@ const registry = [
 
 const collector = async (
   received: Received[],
-  mode: { status: number },
+  mode: { status: number; body: string },
 ): Promise<{ server: Server; url: string }> => {
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -85,7 +85,7 @@ const collector = async (
       });
       res
         .writeHead(mode.status, { "Content-Type": "application/json" })
-        .end("{}");
+        .end(mode.body);
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -100,7 +100,7 @@ describe("gateway", () => {
   let port: number;
   let collectorServer: Server;
   const received: Received[] = [];
-  const clientMode = { status: 200 };
+  const clientMode = { status: 200, body: "{}" };
   const snapshots = new Map<string, unknown>();
   const stubStorage = {
     prefix: "upstat/test",
@@ -173,6 +173,7 @@ describe("gateway", () => {
   beforeEach(() => {
     received.length = 0;
     clientMode.status = 200;
+    clientMode.body = "{}";
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -337,6 +338,39 @@ describe("gateway", () => {
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe("unavailable");
     expect(res.headers["retry-after"]).toBeDefined();
+  });
+
+  it.each([
+    ['{"code":3,"message":"bad payload"}', { reason: "bad payload" }],
+    ["\n\x0bbad payload", {}],
+  ])("wraps a collector 4xx in the error envelope", async (body, details) => {
+    clientMode.status = 400;
+    clientMode.body = body;
+    const res = await request(app.getHttpServer())
+      .post("/v1/logs")
+      .set("Upstat-Ingest-Key", "uk_live_good")
+      .set("Content-Type", "application/json")
+      .send("{}");
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      error: {
+        code: "bad_request",
+        message: "The collector refused this payload",
+        details,
+      },
+    });
+  });
+
+  it("answers an unknown path in the error envelope", async () => {
+    const res = await request(app.getHttpServer()).post("/v1/nope").send();
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({
+      error: {
+        code: "not_found",
+        message: "Cannot POST /v1/nope",
+        details: {},
+      },
+    });
   });
 
   it("reads the client address from the trusted hop, never the left", async () => {
