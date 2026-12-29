@@ -222,7 +222,8 @@ paths:
       security: [{ ingestKey: [] }, { propertyKey: [] }]
       requestBody: { required: true, content: { application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } }, application/json: { schema: { type: object } } } }
       responses:
-        "default": { description: "Collector response; status and content type are forwarded", content: { application/json: { schema: { type: object } }, application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } } } }
+        "200": { description: "Collector response; content type is forwarded", content: { application/json: { schema: { type: object } }, application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } } } }
+        "default": { description: "bad_request (collector refused the payload; its status is kept)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "400": { description: bad_request (body could not be read or was cut short), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { description: unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: key_scope_mismatch, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
@@ -271,7 +272,8 @@ paths:
       security: [{ ingestKey: [] }, { propertyKey: [] }]
       requestBody: { required: true, content: { application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } }, application/json: { schema: { type: object } } } }
       responses:
-        "default": { description: "Collector response; status and content type are forwarded", content: { application/json: { schema: { type: object } }, application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } } } }
+        "200": { description: "Collector response; content type is forwarded", content: { application/json: { schema: { type: object } }, application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } } } }
+        "default": { description: "bad_request (collector refused the payload; its status is kept)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "400": { description: bad_request (body could not be read or was cut short), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { description: unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: key_scope_mismatch, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
@@ -326,7 +328,8 @@ paths:
       security: [{ ingestKey: [] }, { propertyKey: [] }]
       requestBody: { required: true, content: { application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } }, application/json: { schema: { type: object } } } }
       responses:
-        "default": { description: "Collector response; status and content type are forwarded", content: { application/json: { schema: { type: object } }, application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } } } }
+        "200": { description: "Collector response; content type is forwarded", content: { application/json: { schema: { type: object } }, application/x-protobuf: { schema: { type: string, format: binary } }, application/protobuf: { schema: { type: string, format: binary } } } }
+        "default": { description: "bad_request (collector refused the payload; its status is kept)", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "400": { description: bad_request (body could not be read or was cut short), content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "401": { description: unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         "403": { description: key_scope_mismatch, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }

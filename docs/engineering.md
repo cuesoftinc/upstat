@@ -13,7 +13,9 @@ Flow-spec-owned codes: monitors (flows/monitor.md, `name_taken`,
 schema/origin rejections with per-reason counters), auth (flows/auth.md —
 `return_to_not_allowed`, `handoff_invalid`), query
 (`invalid_query{position, hint}`, query-grammar.md §3's error-not-empty
-rule), ingest (`quota_exceeded`, `key_scope_mismatch`, OBS-001).
+rule), ingest (`quota_exceeded`, `key_scope_mismatch`, OBS-001;
+`bad_request{reason}` when the collector refuses an OTLP payload, with the
+collector's status).
 
 Transport-level codes: `not_found` for an unknown route and for
 cross-tenant access; `method_not_allowed` for a known route called with an

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Webhook down/recovered payloads now carry the open incident's `id` and `started_at` instead of `null`: the evaluator mints a deterministic incident id on each down transition and common creates the auto-incident with it, so the payload names the same incident the dashboard shows (#374).
 - A down transition whose `incident_id` is not a UUID still opens its incident, with an id from the database, and logs the invalid value (#552).
+- A payload the collector refuses with a 4xx now gets the shared error envelope from the OTLP/HTTP gateway, with the collector's status, instead of the collector's own body, and so does an unknown path (#470).
 
 - The API host (`api-upstat.cuesoft.io`) now serves the telemetry query reads: api/common forwards `/v1/query`, `/v1/stats`, `/v1/logs*`, `/v1/traces*`, `/v1/services`, `/v1/metrics*`, `/v1/rum*` and `/v1/usage` to api/query instead of answering 404, so sibling products can read stats from the API host with their session (#364). When `QUERY_URL` is unset or api/query is unreachable, those roots answer `502 backend_unavailable` instead.
 - Common no longer wakes ClickHouse on a cold start when the Postgres ledger shows the schema current (#401, sub-issue of #333).

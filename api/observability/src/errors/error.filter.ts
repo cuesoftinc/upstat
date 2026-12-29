@@ -6,6 +6,7 @@ import {
   Logger,
 } from "@nestjs/common";
 import type { Response } from "express";
+import { ApiError } from "./api-error";
 
 /** Every error leaves in the ecosystem envelope, never as a stack trace. */
 @Catch()
@@ -17,7 +18,7 @@ export class ErrorFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const body = exception.getResponse();
       const status = exception.getStatus();
-      if (typeof body === "object" && body !== null && "error" in body) {
+      if (exception instanceof ApiError) {
         const retryAfter = (
           body as { error: { details?: { retry_after?: number } } }
         ).error.details?.retry_after;
