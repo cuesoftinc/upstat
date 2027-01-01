@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Slack incoming webhooks receive a `text` message instead of the versioned envelope, which Slack rejected: `&`, `<` and `>` are escaped so monitor names cannot mention channels, and a recovery adds a `Duration:` line (#373).
+
 - Webhook down/recovered payloads now carry the open incident's `id` and `started_at` instead of `null`: the evaluator mints a deterministic incident id on each down transition and common creates the auto-incident with it, so the payload names the same incident the dashboard shows (#374).
 - A down transition whose `incident_id` is not a UUID still opens its incident, with an id from the database, and logs the invalid value (#552).
 - A payload the collector refuses with a 4xx now gets the shared error envelope from the OTLP/HTTP gateway, with the collector's status, instead of the collector's own body, and so does an unknown path (#470).

@@ -20,6 +20,7 @@ import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import urlsplit
 
 import httpx
@@ -30,6 +31,8 @@ LADDER = (1, 5, 25)
 DEADLINE_SECONDS = 10.0
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+SLACK_HOST = "hooks.slack.com"
 
 Resolver = Callable[[str, int], list[str]]
 
@@ -64,6 +67,26 @@ def address_allowed(ip: str) -> bool:
         or addr in _CGNAT
         or (addr.version == 6 and addr in _NAT64)
     )
+
+
+def slack_body(payload: dict, text: str) -> dict:
+    """Slack incoming webhooks need a text field and reject the versioned
+    envelope. Slack reads &, < and > as markup, and monitor names are typed by
+    users, so they are escaped. A recovery gains how long the incident lasted."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    incident, transition = payload.get("incident") or {}, payload.get("transition") or {}
+    started, at = incident.get("started_at"), transition.get("at")
+    if payload.get("event") == "monitor.recovered" and started and at:
+        try:
+            seconds = int((datetime.fromisoformat(at.replace("Z", "+00:00")) - datetime.fromisoformat(started.replace("Z", "+00:00"))).total_seconds())
+        except (ValueError, TypeError):  # unparsable, or one time has a zone and the other does not
+            seconds = None
+        if seconds is not None:
+            minutes, secs = divmod(max(seconds, 0), 60)
+            hours, minutes = divmod(minutes, 60)
+            span = f"{hours}h {minutes}m {secs}s" if hours else f"{minutes}m {secs}s"
+            text = f"{text}\nDuration: {span}"
+    return {"text": text}
 
 
 def lookup(host: str, port: int) -> list[str]:
@@ -104,7 +127,7 @@ class Sender:
         try:
             async with asyncio.timeout(self._deadline):
                 if channel["kind"] == "webhook":
-                    ok, error = await self._webhook(channel, delivery_id, payload)
+                    ok, error = await self._webhook(channel, delivery_id, payload, text)
                 else:
                     ok, error = await self._email(channel["target"], subject, text)
         except (httpx.HTTPError, OSError) as exc:  # a deadline is a TimeoutError, an OSError
@@ -128,13 +151,15 @@ class Sender:
             return None
         return pin(target, ips)
 
-    async def _webhook(self, channel: dict, delivery_id: str, payload: dict) -> tuple[bool, str]:
+    async def _webhook(self, channel: dict, delivery_id: str, payload: dict, text: str) -> tuple[bool, str]:
         target, headers, extensions = channel["target"], {}, {}
         if not self._allow_private:
             pinned = await self._vet(target)
             if pinned is None:
                 return False, "blocked"
             target, headers, extensions = pinned.url, pinned.headers, pinned.extensions
+        if urlsplit(channel["target"]).hostname == SLACK_HOST:
+            payload = slack_body(payload, text)
         body = json.dumps(payload, separators=(",", ":")).encode()
         headers = {
             **headers,
