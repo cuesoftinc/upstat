@@ -94,12 +94,6 @@ export const PROBLEM_CHIPS = [
   "Trace sampling strategies",
 ];
 
-export const GOOD_FIRST_ISSUES = [
-  "#412  logs: brush-zoom on the histogram header",
-  "#397  slo: burn-rate sparkline in SLOCard",
-  "#385  otlp: gzip support on HTTP 4318 intake",
-];
-
 export const SELF_HOST_CHECKLIST = [
   "Every pillar ships: uptime, RUM, metrics, logs, traces, dashboards, alerts, SLOs, status pages",
   // Current-system truth: the compose stack runs on MongoDB (architecture.md);
@@ -136,6 +130,13 @@ export const ARCHITECTURE_FLOW = [
 ];
 
 export const GITHUB_URL = "https://github.com/cuesoftinc/upstat";
+
+/** The live list of open good first issues. Never hardcode issue numbers
+ *  here: they go stale the moment an issue closes (#347). */
+export const GOOD_FIRST_ISSUES_URL = `${GITHUB_URL}/issues?q=${encodeURIComponent(
+  'label:"good first issue"',
+)}`;
+
 // canonical invite (parity canon 2026-07-19, verified live)
 export const DISCORD_URL = "https://discord.gg/CDfZxxrxbb";
 // real GitBook destinations (docs.upstat.cuesoft.io does not resolve;

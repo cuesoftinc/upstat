@@ -20,7 +20,7 @@ import {
   SELF_HOST_DOCS_URL,
   FAQ_ITEMS,
   GITHUB_URL,
-  GOOD_FIRST_ISSUES,
+  GOOD_FIRST_ISSUES_URL,
   PLAN_ROWS,
   PROBLEM_CHIPS,
   QUERY_GRAMMAR_DOCS_URL,
@@ -262,11 +262,12 @@ export function DevelopersSection({ onGithub }: DevelopersSectionProps) {
           <p className="font-data text-[12px] text-brand-text">
             label: good first issue
           </p>
-          {/* overflow-x-auto: pre text doesn't wrap — scroll inside the card
-              at 375w instead of widening the page (CodeSnippet convention) */}
-          <pre className="mt-3 overflow-x-auto font-data text-[13px] leading-[1.9] text-text-2">
-            {GOOD_FIRST_ISSUES.join("\n")}
-          </pre>
+          <a
+            href={GOOD_FIRST_ISSUES_URL}
+            className="mt-3 block font-data text-[13px] leading-[1.9] text-text-2 transition-colors duration-[var(--duration-fast)] hover:text-brand-text"
+          >
+            Browse the open good first issues →
+          </a>
         </div>
       </div>
     </Section>
