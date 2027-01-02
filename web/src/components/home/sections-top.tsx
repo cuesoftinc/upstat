@@ -138,7 +138,7 @@ export function OtelSection() {
   return (
     <Section
       title="Point your OpenTelemetry SDK at us. Done."
-      sub="Point your existing OTel SDKs at one endpoint — gRPC 4317 / HTTP 4318. Nothing proprietary in your code."
+      sub="Point your existing OTel SDKs at one endpoint with your ingest key. Nothing proprietary in your code."
     >
       <div className="grid items-center gap-12 lg:grid-cols-[1fr_480px]">
         {/* below-the-fold demo visuals mount on approach (TBT); reserves
@@ -223,7 +223,7 @@ export function HowItWorksSection({ series }: HowItWorksSectionProps) {
         <Step
           n={1}
           title="Point your SDK at us"
-          body="One endpoint — gRPC 4317 / HTTP 4318. No agents to babysit."
+          body="One endpoint and an ingest key. No agents to babysit."
         >
           <DeferredPanel minHeight={176}>
             <CodeSnippet tabs={OTEL_SNIPPETS} />
