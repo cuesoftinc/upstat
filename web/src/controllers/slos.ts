@@ -115,6 +115,17 @@ export function useSlosController() {
     [state],
   );
 
+  const update = useCallback(
+    async (
+      id: string,
+      patch: Partial<Pick<Slo, "name" | "sli_source" | "target" | "window">>,
+    ) => {
+      await slosRepo.update(id, patch);
+      await state.reload();
+    },
+    [state],
+  );
+
   const remove = useCallback(
     async (id: string) => {
       await slosRepo.remove(id);
@@ -123,5 +134,5 @@ export function useSlosController() {
     [state],
   );
 
-  return { ...state, create, remove, createBurnRules, rules };
+  return { ...state, create, update, remove, createBurnRules, rules };
 }

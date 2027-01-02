@@ -36,6 +36,18 @@ func CreateSLO(ctx context.Context, tx pgx.Tx, orgID string, s model.SLO) (*mode
 		orgID, s.Name, s.SLISource, s.Target, s.Window, s.MonitorID, s.Query), scanSLO)
 }
 
+func GetSLO(ctx context.Context, tx pgx.Tx, id string) (*model.SLO, error) {
+	return one(tx.QueryRow(ctx, `SELECT `+sloColumns+` FROM slos WHERE id = $1`, id), scanSLO)
+}
+
+// UpdateSLO replaces the definition fields; the status fields are left to
+// the evaluator.
+func UpdateSLO(ctx context.Context, tx pgx.Tx, id string, s model.SLO) (*model.SLO, error) {
+	return one(tx.QueryRow(ctx, `UPDATE slos SET name = $2, sli_source = $3, target = $4, window_spec = $5,
+		monitor_id = $6, query = $7 WHERE id = $1 RETURNING `+sloColumns,
+		id, s.Name, s.SLISource, s.Target, s.Window, s.MonitorID, s.Query), scanSLO)
+}
+
 func DeleteSLO(ctx context.Context, tx pgx.Tx, id string) error {
 	return affected(tx.Exec(ctx, `DELETE FROM slos WHERE id = $1`, id))
 }

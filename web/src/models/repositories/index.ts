@@ -235,6 +235,11 @@ export const slosRepo = {
       | "state"
     >,
   ) => http.post<Slo>("/v1/slos", input),
+  /** PATCH — fields left out keep their value; same rules as create. */
+  update: (
+    id: string,
+    patch: Partial<Pick<Slo, "name" | "sli_source" | "target" | "window">>,
+  ) => http.patch<Slo>(`/v1/slos/${id}`, patch),
   remove: (id: string) => http.delete(`/v1/slos/${id}`),
 };
 

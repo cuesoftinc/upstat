@@ -33,6 +33,7 @@ export const ACTION_MIN_ROLE = {
   "dashboard.create": "member",
   "dashboard.edit": "member",
   "slo.create": "admin",
+  "slo.edit": "admin",
   "key.create": "admin",
   "key.rotate": "admin",
   "key.revoke": "admin",

@@ -40,18 +40,27 @@ type SLOInput struct {
 	Query     string   `json:"query"`
 }
 
-func (s *Services) CreateSLO(ctx context.Context, c *Caller, in SLOInput) (*model.SLO, error) {
+// checkSLO applies the rules an SLO must meet, on create and on update.
+// An empty window becomes the 30d default.
+func checkSLO(in *SLOInput) error {
 	if strings.TrimSpace(in.Name) == "" || !sliSources[in.SLISource] || in.Target == nil {
-		return nil, invalid("bad_shape", "name, sli_source and target are required")
+		return invalid("bad_shape", "name, sli_source and target are required")
 	}
 	if *in.Target <= 0 || *in.Target >= 100 {
-		return nil, invalid("bad_shape", "target is a percentage between 0 and 100")
+		return invalid("bad_shape", "target is a percentage between 0 and 100")
 	}
 	if in.Window == "" {
 		in.Window = "30d"
 	}
 	if !windowRe.MatchString(in.Window) {
-		return nil, invalid("bad_shape", "window is a rolling number of days, like 30d")
+		return invalid("bad_shape", "window is a rolling number of days, like 30d")
+	}
+	return nil
+}
+
+func (s *Services) CreateSLO(ctx context.Context, c *Caller, in SLOInput) (*model.SLO, error) {
+	if err := checkSLO(&in); err != nil {
+		return nil, err
 	}
 	var out *model.SLO
 	err := s.inOrg(ctx, c, "admin", func(tx pgx.Tx) error {
@@ -64,6 +73,47 @@ func (s *Services) CreateSLO(ctx context.Context, c *Caller, in SLOInput) (*mode
 		if out, err = repository.CreateSLO(ctx, tx, c.OrgID, model.SLO{Name: strings.TrimSpace(in.Name), SLISource: in.SLISource,
 			Target: *in.Target, Window: in.Window, MonitorID: in.MonitorID, Query: in.Query}); err != nil {
 			return err
+		}
+		return configChanged(ctx, tx, snapshot.KindSLOs)
+	})
+	return out, err
+}
+
+// SLOPatch is a partial update: fields left out keep their value.
+type SLOPatch struct {
+	Name      *string  `json:"name"`
+	SLISource *string  `json:"sli_source"`
+	Target    *float64 `json:"target"`
+	Window    *string  `json:"window"`
+	MonitorID *string  `json:"monitor_id"`
+	Query     *string  `json:"query"`
+}
+
+// UpdateSLO edits an SLO in place. The merged result is checked by the same
+// rules as CreateSLO.
+func (s *Services) UpdateSLO(ctx context.Context, c *Caller, id string, in SLOPatch) (*model.SLO, error) {
+	var out *model.SLO
+	err := s.inOrg(ctx, c, "admin", func(tx pgx.Tx) error {
+		cur, err := repository.GetSLO(ctx, tx, id)
+		if err != nil {
+			return orNotFound(err, "slo")
+		}
+		target := deref(in.Target, cur.Target)
+		next := SLOInput{Name: deref(in.Name, cur.Name), SLISource: deref(in.SLISource, cur.SLISource),
+			Target: &target, Window: deref(in.Window, cur.Window), MonitorID: cur.MonitorID,
+			Query: deref(in.Query, cur.Query)}
+		if in.MonitorID != nil {
+			next.MonitorID = in.MonitorID
+			if _, err := repository.GetMonitor(ctx, tx, *in.MonitorID); err != nil {
+				return orNotFound(err, "monitor")
+			}
+		}
+		if err := checkSLO(&next); err != nil {
+			return err
+		}
+		if out, err = repository.UpdateSLO(ctx, tx, id, model.SLO{Name: strings.TrimSpace(next.Name), SLISource: next.SLISource,
+			Target: *next.Target, Window: next.Window, MonitorID: next.MonitorID, Query: next.Query}); err != nil {
+			return orNotFound(err, "slo")
 		}
 		return configChanged(ctx, tx, snapshot.KindSLOs)
 	})

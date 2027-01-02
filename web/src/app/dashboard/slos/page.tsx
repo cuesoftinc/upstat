@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/Input";
 import { SLOCard } from "@/components/ui/SLOCard";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { Button } from "@/components/ui/Button";
 import type { SliSource } from "@/models";
 import { useMonitorsController } from "@/controllers/monitors";
 import { GatedButton } from "@/components/ui/GatedButton";
@@ -18,6 +19,28 @@ import type { Slo } from "@/models";
 
 const WINDOWS = ["30d", "7d", "90d"];
 
+const SLI_KINDS: { value: SliSource; label: string }[] = [
+  { value: "check", label: "uptime check" },
+  { value: "metric_ratio", label: "metric ratio" },
+  { value: "latency", label: "latency" },
+];
+
+/** The inline edit form's working copy of one SLO. */
+interface SloDraft {
+  id: string;
+  sli_source: SliSource;
+  target: string;
+  window: string;
+  saving: boolean;
+  error: string | null;
+}
+
+/** Parses a target like "99.9" or "99.9%"; null unless 0 < target < 100. */
+function parseTarget(raw: string): number | null {
+  const n = Number(raw.replace("%", ""));
+  return Number.isFinite(n) && n > 0 && n < 100 ? n : null;
+}
+
 /**
  * B10 SLOs (Figma 131:3110) — SLOCard grid (healthy/burning/exhausted,
  * MI-15) + the Define SLO panel (SLI source · target · rolling window).
@@ -29,6 +52,7 @@ export default function SlosPage() {
     error: loadError,
     reload,
     create,
+    update,
     createBurnRules,
     rules: burnRuleList,
   } = useSlosController();
@@ -42,6 +66,7 @@ export default function SlosPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [defineOpen, setDefineOpen] = useState(true);
+  const [draft, setDraft] = useState<SloDraft | null>(null);
   const perms = usePermissions();
 
   /** Burn windows that exist for an SLO: from the loaded rules (survives a
@@ -92,6 +117,47 @@ export default function SlosPage() {
     }
   };
 
+  const startEdit = (slo: Slo) =>
+    setDraft({
+      id: slo.id,
+      sli_source: slo.sli_source,
+      target: String(slo.target),
+      window: slo.window,
+      saving: false,
+      error: null,
+    });
+
+  /** Saves the inline edit; the API applies the same rules as create. */
+  const saveEdit = async () => {
+    if (!draft || draft.saving) return;
+    const targetNum = parseTarget(draft.target);
+    if (targetNum === null) {
+      setDraft({
+        ...draft,
+        error: "Target must be a percentage below 100, e.g. 99.9.",
+      });
+      return;
+    }
+    setDraft({ ...draft, saving: true, error: null });
+    try {
+      await update(draft.id, {
+        sli_source: draft.sli_source,
+        target: targetNum,
+        window: draft.window,
+      });
+      setDraft(null);
+    } catch (e) {
+      setDraft(
+        (d) =>
+          d && {
+            ...d,
+            saving: false,
+            error: e instanceof Error ? e.message : "Could not save the SLO.",
+          },
+      );
+    }
+  };
+
   const sourceOptions = [
     ...(monitors.data ?? [])
       .filter((m) => m.active)
@@ -111,8 +177,8 @@ export default function SlosPage() {
       setError("Pick an SLI source.");
       return;
     }
-    const targetNum = Number(target.replace("%", ""));
-    if (!Number.isFinite(targetNum) || targetNum <= 0 || targetNum >= 100) {
+    const targetNum = parseTarget(target);
+    if (targetNum === null) {
       setError("Target must be a percentage below 100, e.g. 99.9.");
       return;
     }
@@ -186,6 +252,85 @@ export default function SlosPage() {
                 }
                 onCreateBurnRules={(s) => void makeBurnRules(s)}
               />
+              {draft?.id === slo.id ? (
+                <form
+                  aria-label={`Edit ${slo.name}`}
+                  className="mt-2 flex flex-col gap-3 rounded-(--radius) border border-border bg-bg-elev p-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void saveEdit();
+                  }}
+                >
+                  <label className="flex flex-col gap-1 text-[13px]">
+                    <span className="text-text-2">SLI source</span>
+                    <Select
+                      options={SLI_KINDS}
+                      value={draft.sli_source}
+                      onValueChange={(v) =>
+                        setDraft({ ...draft, sli_source: v as SliSource })
+                      }
+                      aria-label="Edit SLI source"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[13px]">
+                    <span className="text-text-2">Target</span>
+                    <Input
+                      value={draft.target}
+                      onChange={(e) =>
+                        setDraft({ ...draft, target: e.target.value })
+                      }
+                      aria-label="Edit target"
+                      data-testid="edit-slo-target"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[13px]">
+                    <span className="text-text-2">Window</span>
+                    <Select
+                      options={[...new Set([...WINDOWS, draft.window])].map(
+                        (w) => ({ value: w, label: `${w} rolling` }),
+                      )}
+                      value={draft.window}
+                      onValueChange={(w) => setDraft({ ...draft, window: w })}
+                      aria-label="Edit window"
+                    />
+                  </label>
+                  {draft.error && (
+                    <p role="alert" className="text-[13px] text-crit">
+                      {draft.error}
+                    </p>
+                  )}
+                  <div className="flex gap-2">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={draft.saving}
+                      data-testid="save-slo"
+                    >
+                      {draft.saving ? "Saving…" : "Save"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      kind="quiet"
+                      disabled={draft.saving}
+                      onClick={() => setDraft(null)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <GatedButton
+                  size="sm"
+                  kind="quiet"
+                  className="mt-2"
+                  onClick={() => startEdit(slo)}
+                  data-testid="edit-slo"
+                  denied={perms.denied("slo.edit")}
+                >
+                  Edit
+                </GatedButton>
+              )}
             </li>
           ))}
         </ul>
