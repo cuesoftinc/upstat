@@ -20,6 +20,9 @@ export interface AlertChannel {
    *  exhausted") — rendered only while health = degraded (master anatomy). */
   failure_note?: string;
   created_at: string;
+  /** Webhook signing secret in plaintext: present only in the create and
+   *  rotate responses, never on reads (data-model.md §2). */
+  signing_secret?: string;
 }
 
 export interface AlertThresholds {

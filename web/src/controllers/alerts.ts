@@ -57,10 +57,13 @@ export function useAlertsController() {
   const rules = useRequest(() => alertsRepo.rules(), []);
   const feed = useRequest(() => alertsRepo.feed(), []);
 
+  /** Resolves with the created channel; a webhook's carries its
+   *  signing_secret, which no later read returns. */
   const createChannel = useCallback(
     async (input: Pick<AlertChannel, "kind" | "target">) => {
-      await alertsRepo.createChannel(input);
+      const created = await alertsRepo.createChannel(input);
       await channels.reload();
+      return created;
     },
     [channels],
   );
@@ -102,6 +105,17 @@ export function useAlertsController() {
   /** MI-9 — replay a rule's last 24h (the repository call, controller-owned). */
   const testRule = useCallback((id: string) => alertsRepo.testRule(id), []);
 
+  /** Webhook channels: resolves with the channel carrying its new
+   *  signing_secret (shown once); the channel returns to unverified. */
+  const rotateChannelSecret = useCallback(
+    async (id: string) => {
+      const rotated = await alertsRepo.rotateChannelSecret(id);
+      await channels.reload();
+      return rotated;
+    },
+    [channels],
+  );
+
   const verifyChannel = useCallback(
     async (id: string) => {
       await alertsRepo.verifyChannel(id);
@@ -124,6 +138,7 @@ export function useAlertsController() {
     rules,
     feed,
     createChannel,
+    rotateChannelSecret,
     verifyChannel,
     confirmChannel,
     removeChannel,

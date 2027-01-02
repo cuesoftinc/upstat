@@ -10,8 +10,11 @@ export interface AlertChannelCardProps {
   channel: AlertChannel;
   onVerify?: () => void;
   onDelete?: () => void;
-  /** Why this role cannot verify or delete; disables the control. */
+  /** Webhook channels: issue a new signing secret. */
+  onRotate?: () => void;
+  /** Why this role cannot verify, rotate or delete; disables the control. */
   verifyDenied?: string | null;
+  rotateDenied?: string | null;
   deleteDenied?: string | null;
   className?: string;
 }
@@ -60,7 +63,9 @@ export function AlertChannelCard({
   channel,
   onVerify,
   onDelete,
+  onRotate,
   verifyDenied,
+  rotateDenied,
   deleteDenied,
   className,
 }: AlertChannelCardProps) {
@@ -99,6 +104,19 @@ export function AlertChannelCard({
             className="mt-0.5 shrink-0 text-[12px] font-medium text-brand-text hover:text-brand-deep disabled:cursor-not-allowed disabled:opacity-50"
           >
             Verify
+          </button>
+        </DeniedHint>
+      )}
+      {channel.kind === "webhook" && onRotate && (
+        <DeniedHint reason={rotateDenied}>
+          <button
+            type="button"
+            onClick={onRotate}
+            disabled={Boolean(rotateDenied)}
+            data-testid={`rotate-secret-${channel.id}`}
+            className="mt-0.5 shrink-0 text-[12px] font-medium text-brand-text hover:text-brand-deep disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Rotate secret
           </button>
         </DeniedHint>
       )}

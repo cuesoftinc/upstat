@@ -26,6 +26,7 @@ export const ACTION_MIN_ROLE = {
   "monitor.edit": "member",
   "channel.verify": "member",
   "channel.delete": "admin",
+  "channel.rotate": "admin",
   "rule.edit": "member",
   "incident.declare": "member",
   "incident.update": "member",
