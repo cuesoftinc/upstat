@@ -45,6 +45,7 @@ export async function POST(req: Request) {
     last_checked_at: null,
     last_response_time_ms: null,
     last_status_code: null,
+    last_cert_not_after: null,
     created_at: iso(Date.now()),
     updated_at: iso(Date.now()),
   };

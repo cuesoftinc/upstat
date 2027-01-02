@@ -14,13 +14,13 @@ import (
 
 const monitorColumns = `id, org_id, name, target, type, active, status, muted, interval_s, timeout_s, failure_threshold,
 	consecutive_failures, regions, min_failing_regions, last_transition_seq, last_checked_at, last_response_time_ms,
-	last_status_code, created_at, updated_at`
+	last_status_code, last_cert_not_after, created_at, updated_at`
 
 func scanMonitor(r pgx.Row) (*model.Monitor, error) {
 	var m model.Monitor
 	return &m, r.Scan(&m.ID, &m.OrgID, &m.Name, &m.Target, &m.Type, &m.Active, &m.Status, &m.Muted, &m.IntervalSeconds,
 		&m.TimeoutSeconds, &m.FailureThreshold, &m.ConsecutiveFailures, &m.Regions, &m.MinFailingRegions,
-		&m.LastTransitionSeq, &m.LastCheckedAt, &m.LastResponseTimeMs, &m.LastStatusCode, &m.CreatedAt, &m.UpdatedAt)
+		&m.LastTransitionSeq, &m.LastCheckedAt, &m.LastResponseTimeMs, &m.LastStatusCode, &m.LastCertNotAfter, &m.CreatedAt, &m.UpdatedAt)
 }
 
 func ListMonitors(ctx context.Context, tx pgx.Tx) ([]model.Monitor, error) {
@@ -149,10 +149,14 @@ func ReleaseMonitors(ctx context.Context, tx pgx.Tx, ids []string) error {
 }
 
 // RecordCheck stores the latest response a region reported, for the list
-// view (status itself only changes on a transition).
-func RecordCheck(ctx context.Context, tx pgx.Tx, id string, at time.Time, responseMs, statusCode int) error {
-	_, err := tx.Exec(ctx, `UPDATE monitors SET last_checked_at = $2, last_response_time_ms = $3, last_status_code = $4
-		WHERE id = $1 AND (last_checked_at IS NULL OR last_checked_at <= $2)`, id, at, responseMs, statusCode)
+// view (status itself only changes on a transition). certNotAfter is the
+// served certificate's expiry: a check that reports one replaces the stored
+// value, a successful check without one (plain HTTP) clears it, and a failed
+// check without one keeps it, so an outage does not hide the expiry date.
+func RecordCheck(ctx context.Context, tx pgx.Tx, id string, at time.Time, responseMs, statusCode int, certNotAfter *time.Time, ok bool) error {
+	_, err := tx.Exec(ctx, `UPDATE monitors SET last_checked_at = $2, last_response_time_ms = $3, last_status_code = $4,
+		last_cert_not_after = CASE WHEN $5::timestamptz IS NOT NULL THEN $5::timestamptz WHEN $6 THEN NULL ELSE last_cert_not_after END
+		WHERE id = $1 AND (last_checked_at IS NULL OR last_checked_at <= $2)`, id, at, responseMs, statusCode, certNotAfter, ok)
 	return err
 }
 

@@ -14,6 +14,7 @@ import type { Series } from "@/models";
 import { useMonitorController } from "@/controllers/monitors";
 import { monitorPillStatus } from "@/controllers/monitor-status";
 import { useIncidentsController } from "@/controllers/incidents";
+import { certExpiry } from "@/lib/cert-expiry";
 import { MonitorInsights } from "./MonitorInsights";
 import { ReplayPanel } from "../../replay-panel";
 
@@ -93,6 +94,7 @@ export default function MonitorDetailPage() {
           {m.type.toUpperCase()} · {m.target} · every {m.interval_seconds}s ·
           timeout {m.timeout_seconds}s
         </p>
+        <CertExpiryLine notAfter={m.last_cert_not_after} />
       </header>
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
@@ -193,5 +195,25 @@ export default function MonitorDetailPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** "TLS certificate expires 12 Mar 2027 (in 69 days)", highlighted inside
+ *  the warning window; nothing for plain-HTTP monitors. */
+function CertExpiryLine({ notAfter }: { notAfter: string | null }) {
+  const cert = certExpiry(notAfter);
+  if (!cert) return null;
+  const tone =
+    cert.tone === "expired"
+      ? "text-crit-text"
+      : cert.tone === "warn"
+        ? "text-warn-text"
+        : "text-text-2";
+  return (
+    <p className={`mt-1 text-[13px] ${tone}`} data-testid="cert-expiry">
+      TLS certificate {cert.tone === "expired" ? "expired" : "expires"}{" "}
+      <time dateTime={notAfter ?? undefined}>{cert.date}</time>{" "}
+      {`(${cert.relative})`}
+    </p>
   );
 }

@@ -192,7 +192,7 @@ func (s *Services) relay(ctx context.Context, results []CheckResult, due []repos
 				return err
 			}
 			if !r.Missing {
-				if err := repository.RecordCheck(ctx, tx, r.MonitorID, r.CheckedAt, int(r.TotalMs), r.StatusCode); err != nil {
+				if err := repository.RecordCheck(ctx, tx, r.MonitorID, r.CheckedAt, int(r.TotalMs), r.StatusCode, r.CertNotAfter, r.OK); err != nil {
 					return err
 				}
 			}
