@@ -54,7 +54,7 @@ export const FAQ_ITEMS: { question: string; answer: string }[] = [
   {
     question: "What are the retention defaults?",
     answer:
-      "Retention is configurable per signal — logs, metrics, traces and RUM each get their own window in Settings → Retention. Self-host defaults are yours to change; cloud limits will be published at GA.",
+      "Fixed windows, set in the ClickHouse schema: traces 7 days; logs and raw metrics 15 days; uptime check results, RUM events and per-minute metric rollups 90 days; hourly metric rollups and daily uptime and RUM summaries 13 months. Self-hosted installs use the same windows. There is no per-signal setting yet.",
   },
   {
     question: "How is analytics cookieless — and what about GDPR?",
@@ -76,10 +76,9 @@ export const FAQ_ITEMS: { question: string; answer: string }[] = [
 /** A9 — plan rows (Figma 135:688 instance overrides). */
 export const PLAN_ROWS: PlanFeatureRow[] = [
   { feature: "Managed OTLP ingestion", cloud: true, selfHost: false },
-  { feature: "OTLP + StatsD endpoints", cloud: true, selfHost: true },
-  { feature: "SSO / SAML", cloud: true, selfHost: false },
+  { feature: "OTLP endpoints (gRPC + HTTP)", cloud: true, selfHost: true },
   { feature: "Own your data (compose)", cloud: false, selfHost: true },
-  { feature: "Managed upgrades & backups", cloud: true, selfHost: false },
+  { feature: "Managed upgrades", cloud: true, selfHost: false },
   { feature: "Community support", cloud: true, selfHost: true },
 ];
 
