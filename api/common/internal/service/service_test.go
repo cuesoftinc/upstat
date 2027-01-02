@@ -40,6 +40,8 @@ type fakeProber struct {
 	fail  map[string]bool
 	// onCheck runs inside each probe call, before it answers.
 	onCheck func()
+	// cert is the certificate expiry each answer reports (nil: plain HTTP).
+	cert *time.Time
 }
 
 func (p *fakeProber) Check(_ context.Context, region string, req service.CheckRequest) (*service.CheckResponse, error) {
@@ -52,7 +54,7 @@ func (p *fakeProber) Check(_ context.Context, region string, req service.CheckRe
 	if p.fail[region] {
 		return nil, errors.New("probe unreachable")
 	}
-	return &service.CheckResponse{OK: true, StatusCode: 200, TotalMs: 123}, nil
+	return &service.CheckResponse{OK: true, StatusCode: 200, TotalMs: 123, CertNotAfter: p.cert}, nil
 }
 
 func (p *fakeProber) Run(context.Context, string, service.RunRequest) (*service.RunResponse, error) {
@@ -508,6 +510,56 @@ func TestRunChecksRelaysEachRegion(t *testing.T) {
 	e.prober.calls = nil
 	if err := e.s.RunChecks(ctx); err != nil || len(e.prober.calls) != 0 {
 		t.Fatalf("a second pass re-ran the same slot: %v %v", err, e.prober.calls)
+	}
+}
+
+func TestCertExpiryIsKeptOnTheMonitor(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.withOrg(t, "ada@example.com", "Acme")
+	m, err := e.s.CreateMonitor(ctx, c, service.MonitorInput{Name: ptr("Homepage"), Target: ptr("https://example.com")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The scheduler passes the probe's cert_not_after through to the monitor.
+	notAfter := time.Date(2027, 3, 12, 23, 59, 59, 0, time.UTC)
+	e.prober.cert = &notAfter
+	_ = e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE monitors SET next_run_at = now() - interval '5 seconds'`)
+		return err
+	})
+	if err := e.s.RunChecks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.s.GetMonitor(ctx, c, m.ID)
+	if got.LastCertNotAfter == nil || !got.LastCertNotAfter.Equal(notAfter) {
+		t.Fatalf("cert expiry not recorded: %v", got.LastCertNotAfter)
+	}
+
+	renewed := notAfter.AddDate(0, 3, 0)
+	base := time.Now().UTC().Add(time.Minute)
+	steps := []struct {
+		name string
+		at   time.Time
+		cert *time.Time
+		ok   bool
+		want *time.Time
+	}{
+		{"a failed check without a certificate keeps it", base, nil, false, &notAfter},
+		{"a check that reports one replaces it", base.Add(time.Minute), &renewed, false, &renewed},
+		{"an older result is ignored", base, &notAfter, true, &renewed},
+		{"a successful check without one (plain HTTP) clears it", base.Add(2 * time.Minute), nil, true, nil},
+	}
+	for _, st := range steps {
+		if err := e.db.AsSystem(ctx, func(tx pgx.Tx) error {
+			return repository.RecordCheck(ctx, tx, m.ID, st.at, 100, 200, st.cert, st.ok)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := e.s.GetMonitor(ctx, c, m.ID)
+		if (got.LastCertNotAfter == nil) != (st.want == nil) || (st.want != nil && !got.LastCertNotAfter.Equal(*st.want)) {
+			t.Fatalf("%s: got %v, want %v", st.name, got.LastCertNotAfter, st.want)
+		}
 	}
 }
 

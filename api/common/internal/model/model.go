@@ -63,6 +63,7 @@ type Monitor struct {
 	LastCheckedAt       *time.Time `json:"last_checked_at"`
 	LastResponseTimeMs  *int       `json:"last_response_time_ms"`
 	LastStatusCode      *int       `json:"last_status_code"`
+	LastCertNotAfter    *time.Time `json:"last_cert_not_after"`
 	CreatedAt           time.Time  `json:"created_at"`
 	UpdatedAt           time.Time  `json:"updated_at"`
 

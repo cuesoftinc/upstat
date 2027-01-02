@@ -77,6 +77,7 @@ function demoMonitor(id: string, name: string): Monitor {
     last_checked_at: null,
     last_response_time_ms: null,
     last_status_code: null,
+    last_cert_not_after: null,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
   };

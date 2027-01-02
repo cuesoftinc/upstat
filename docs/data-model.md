@@ -59,6 +59,7 @@ erDiagram
         timestamptz last_checked_at
         integer last_response_time_ms
         integer last_status_code
+        timestamptz last_cert_not_after
     }
     TRANSITION {
         uuid id PK

@@ -27,6 +27,8 @@ export interface Monitor {
   last_checked_at: string | null;
   last_response_time_ms: number | null;
   last_status_code: number | null;
+  /** Expiry of the TLS certificate the latest check saw; null for plain HTTP. */
+  last_cert_not_after: string | null;
   created_at: string;
   updated_at: string;
 }
