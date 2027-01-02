@@ -20,7 +20,15 @@ export interface AlertChannel {
    *  exhausted") — rendered only while health = degraded (master anatomy). */
   failure_note?: string;
   created_at: string;
+  /** Webhook signing secret in plaintext: present only in the create and
+   *  rotate responses, never on reads (data-model.md §2). */
+  signing_secret?: string;
 }
+
+/** POST /v1/channels body; the API trims the name and target. */
+export type ChannelInput = Pick<AlertChannel, "kind" | "target"> & {
+  name?: string;
+};
 
 export interface AlertThresholds {
   warn: number | null;

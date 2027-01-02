@@ -19,7 +19,14 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { Toast } from "@/components/ui/Toast";
 import { VerifyChannelModal } from "@/components/ui/VerifyChannelModal";
-import type { ApiKeyWithSecret, KeyScope, MemberRole } from "@/models";
+import { SigningSecretReveal } from "@/components/ui/SigningSecretReveal";
+import { AddChannelForm } from "@/components/ui/AddChannelForm";
+import type {
+  AlertChannel,
+  ApiKeyWithSecret,
+  KeyScope,
+  MemberRole,
+} from "@/models";
 import {
   useAlertsController,
   useChannelVerification,
@@ -402,8 +409,26 @@ export function MembersSection() {
 export function IntegrationsSection() {
   const perms = usePermissions();
   const alerts = useAlertsController();
-  const { channels, removeChannel } = alerts;
+  const { channels, createChannel, removeChannel, rotateChannelSecret } =
+    alerts;
   const verification = useChannelVerification(alerts);
+  const [signing, setSigning] = useState<AlertChannel | null>(null);
+  const [rotating, setRotating] = useState<string | null>(null);
+  const [rotateError, setRotateError] = useState<string | null>(null);
+
+  const rotate = async (channel: AlertChannel) => {
+    setRotating(channel.id);
+    setRotateError(null);
+    try {
+      setSigning(await rotateChannelSecret(channel.id));
+    } catch (err) {
+      setRotateError(
+        err instanceof Error ? err.message : "Could not rotate the secret.",
+      );
+    } finally {
+      setRotating(null);
+    }
+  };
   return (
     <section
       aria-labelledby="integrations-heading"
@@ -427,11 +452,36 @@ export function IntegrationsSection() {
                 deleteDenied={perms.denied("channel.delete")}
                 channel={channel}
                 onVerify={() => void verification.start(channel)}
+                onRotate={() => void rotate(channel)}
+                rotateDenied={
+                  rotating === channel.id
+                    ? "Rotating the secret."
+                    : perms.denied("channel.rotate")
+                }
                 onDelete={() => void removeChannel(channel.id)}
               />
             </li>
           ))}
         </ul>
+      )}
+      <AddChannelForm
+        onCreate={createChannel}
+        onCreated={(created) => {
+          if (created.signing_secret) setSigning(created);
+        }}
+        denied={perms.denied("channel.create")}
+      />
+      {rotateError && (
+        <p role="alert" className="text-[13px] text-crit">
+          {rotateError}
+        </p>
+      )}
+      {signing?.signing_secret && (
+        <SigningSecretReveal
+          channel={signing}
+          secret={signing.signing_secret}
+          onDismiss={() => setSigning(null)}
+        />
       )}
       {verification.state && (
         <VerifyChannelModal

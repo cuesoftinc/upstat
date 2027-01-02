@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/models";
 
@@ -10,6 +10,17 @@ const h = vi.hoisted(() => ({
   org: { current: {} as Record<string, unknown> },
   settings: { current: {} as Record<string, unknown> },
   alerts: { current: {} as Record<string, unknown> },
+  denied: {
+    current: (() => null) as (action: string) => string | null,
+  },
+}));
+vi.mock("@/controllers/permissions", () => ({
+  usePermissions: () => ({
+    role: "admin",
+    loading: false,
+    can: (action: string) => h.denied.current(action) === null,
+    denied: (action: string) => h.denied.current(action),
+  }),
 }));
 vi.mock("@/controllers/onboarding", async () => {
   const actual = await vi.importActual<
@@ -136,5 +147,124 @@ describe("Settings sections load failure", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(h.reloadChannels).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Integrations: webhook signing secret", () => {
+  const hook = {
+    id: "ch_hook",
+    kind: "webhook" as const,
+    name: "Deploy hook",
+    target: "https://hooks.example.com/services/abcdef/ghijkl",
+    health: "verified" as const,
+    created_at: "2027-01-01T00:00:00Z",
+  };
+  const mail = {
+    id: "ch_mail",
+    kind: "email" as const,
+    target: "ops@example.com",
+    health: "verified" as const,
+    created_at: "2027-01-01T00:00:00Z",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setup("org", new Error("unused"));
+    h.denied.current = () => null;
+  });
+
+  function withChannels(rotate: (id: string) => Promise<unknown>) {
+    h.alerts.current = {
+      ...h.alerts.current,
+      channels: ok([hook, mail], h.reloadChannels),
+      rotateChannelSecret: vi.fn(rotate),
+    };
+    return h.alerts.current.rotateChannelSecret as ReturnType<typeof vi.fn>;
+  }
+
+  it("offers rotation on webhook channels only", () => {
+    withChannels(async () => ({}));
+    render(<IntegrationsSection />);
+    expect(screen.getByTestId("rotate-secret-ch_hook")).toBeEnabled();
+    expect(screen.queryByTestId("rotate-secret-ch_mail")).toBeNull();
+  });
+
+  it("shows the new secret once, copies it, and forgets it on Done", async () => {
+    const rotate = withChannels(async () => ({
+      ...hook,
+      health: "unverified",
+      signing_secret: "9f3ab1c2d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b",
+    }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    render(<IntegrationsSection />);
+    expect(screen.queryByTestId("signing-secret")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("rotate-secret-ch_hook"));
+    expect(rotate).toHaveBeenCalledWith("ch_hook");
+    const secret = await screen.findByTestId("signing-secret");
+    expect(secret).toHaveTextContent(
+      "9f3ab1c2d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b",
+    );
+    expect(screen.getByTestId("signing-secret-reveal")).toHaveTextContent(
+      "only shown once",
+    );
+
+    fireEvent.click(screen.getByTestId("copy-signing-secret"));
+    expect(writeText).toHaveBeenCalledWith(
+      "9f3ab1c2d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b",
+    );
+    expect(
+      await screen.findByRole("button", { name: "Copied" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByTestId("signing-secret")).toBeNull();
+  });
+
+  it("reports a failed rotation and shows no secret", async () => {
+    withChannels(async () => {
+      throw new Error("forbidden");
+    });
+    render(<IntegrationsSection />);
+    fireEvent.click(screen.getByTestId("rotate-secret-ch_hook"));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("forbidden"),
+    );
+    expect(screen.queryByTestId("signing-secret")).toBeNull();
+  });
+
+  it("shows a new webhook's secret after adding it", async () => {
+    withChannels(async () => ({}));
+    const createChannel = vi.fn().mockResolvedValue({
+      ...hook,
+      id: "ch_added",
+      health: "unverified",
+      signing_secret: "00112233445566778899aabbccddeeff0011223344556677",
+    });
+    h.alerts.current = { ...h.alerts.current, createChannel };
+    render(<IntegrationsSection />);
+    fireEvent.change(screen.getByTestId("channel-target"), {
+      target: { value: "https://hooks.example.com/new" },
+    });
+    fireEvent.click(screen.getByTestId("add-channel"));
+    expect(await screen.findByTestId("signing-secret")).toHaveTextContent(
+      "00112233445566778899aabbccddeeff0011223344556677",
+    );
+    expect(createChannel).toHaveBeenCalledWith({
+      kind: "webhook",
+      target: "https://hooks.example.com/new",
+    });
+  });
+
+  it("disables rotation for roles below admin", () => {
+    withChannels(async () => ({}));
+    h.denied.current = (action) =>
+      action === "channel.rotate" ? "Only admins can do this." : null;
+    render(<IntegrationsSection />);
+    expect(screen.getByTestId("rotate-secret-ch_hook")).toBeDisabled();
   });
 });

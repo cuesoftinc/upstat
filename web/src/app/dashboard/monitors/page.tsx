@@ -8,7 +8,9 @@ import { AlertRuleCard } from "@/components/ui/AlertRuleCard";
 import { RequestError } from "@/components/ui/RequestError";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { VerifyChannelModal } from "@/components/ui/VerifyChannelModal";
-import type { AlertEvent, AlertRule } from "@/models";
+import { AddChannelForm } from "@/components/ui/AddChannelForm";
+import { SigningSecretReveal } from "@/components/ui/SigningSecretReveal";
+import type { AlertChannel, AlertEvent, AlertRule } from "@/models";
 import {
   MONITOR_STATE_GROUPS,
   groupRulesByState,
@@ -32,6 +34,7 @@ export default function MonitorsPage() {
   const router = useRouter();
   const ctrl = useAlertsController();
   const verification = useChannelVerification(ctrl);
+  const [newSecret, setNewSecret] = useState<AlertChannel | null>(null);
   // reactive search params — reading window.location races client navigation
   const searchParams = useSearchParams();
   const ruleParam = searchParams.get("rule");
@@ -257,6 +260,22 @@ export default function MonitorsPage() {
                 ))}
               </ul>
             )}
+            <div className="mt-3 flex flex-col gap-3">
+              <AddChannelForm
+                onCreate={ctrl.createChannel}
+                onCreated={(created) => {
+                  if (created.signing_secret) setNewSecret(created);
+                }}
+                denied={perms.denied("channel.create")}
+              />
+              {newSecret?.signing_secret && (
+                <SigningSecretReveal
+                  channel={newSecret}
+                  secret={newSecret.signing_secret}
+                  onDismiss={() => setNewSecret(null)}
+                />
+              )}
+            </div>
           </section>
 
           <section aria-labelledby="triggered-heading">
