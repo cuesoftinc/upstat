@@ -7,15 +7,23 @@
 import type { CodeSnippetTab } from "@/components/ui/CodeSnippet";
 import type { PlanFeatureRow } from "@/components/ui/CloudVsSelfHostTable";
 
-/** A5 — OTel section snippet (Figma 135:281; endpoint copy from the frame). */
+/** Ingest hosts (system-design.md §7.1): OTLP/HTTP on the ingest host, OTLP/gRPC on its own host, both on 443. */
+export const INGEST_HTTP_URL = "https://ingest.upstat.cuesoft.io";
+export const INGEST_GRPC_HOST = "otlp.ingest.upstat.cuesoft.io:443";
+/** Every OTLP request carries the project's ingest key in this header. */
+export const INGEST_KEY_HEADER = "Upstat-Ingest-Key";
+
+/** A5 — OTel section snippet (Figma 135:281): each sets the endpoint and the ingest-key header. */
 export const OTEL_SNIPPETS: CodeSnippetTab[] = [
   {
     label: "Go",
-    code: `import "go.opentelemetry.io/otel"
+    code: `import "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 
 exporter, _ := otlptracehttp.New(ctx,
-  otlptracehttp.WithEndpoint(
-    "ingest.upstat.cuesoft.io"))`,
+  otlptracehttp.WithEndpointURL(
+    "${INGEST_HTTP_URL}/v1/traces"),
+  otlptracehttp.WithHeaders(map[string]string{
+    "${INGEST_KEY_HEADER}": "<your-ingest-key>"}))`,
   },
   {
     label: "Python",
@@ -23,33 +31,36 @@ exporter, _ := otlptracehttp.New(ctx,
     import OTLPSpanExporter
 
 exporter = OTLPSpanExporter(
-    endpoint="https://ingest.upstat.cuesoft.io/v1/traces")`,
+    endpoint="${INGEST_HTTP_URL}/v1/traces",
+    headers={"${INGEST_KEY_HEADER}": "<your-ingest-key>"})`,
   },
   {
     label: "Node",
     code: `import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 
 const exporter = new OTLPTraceExporter({
-  url: "https://ingest.upstat.cuesoft.io/v1/traces",
+  url: "${INGEST_HTTP_URL}/v1/traces",
+  headers: { "${INGEST_KEY_HEADER}": "<your-ingest-key>" },
 });`,
   },
   {
     label: "k8s",
     code: `exporters:
   otlphttp:
-    endpoint: https://ingest.upstat.cuesoft.io
+    endpoint: ${INGEST_HTTP_URL}
+    headers:
+      ${INGEST_KEY_HEADER}: \${env:UPSTAT_INGEST_KEY}
 service:
   pipelines:
     traces: { exporters: [otlphttp] }`,
   },
 ];
 
-/** A15 — FAQ (first answer verbatim from the frame; rest per docs, no invented figures). */
+/** A15 — FAQ (first answer: hosts and header per system-design.md §7.1, issue #345; rest per docs, no invented figures). */
 export const FAQ_ITEMS: { question: string; answer: string }[] = [
   {
     question: "Does it work with my existing OpenTelemetry setup?",
-    answer:
-      "Yes. Point any OTLP exporter at ingest.upstat.cuesoft.io — gRPC 4317 or HTTP 4318. If it speaks OTel today, it works; nothing proprietary goes in your code.",
+    answer: `Yes. Point any OTLP exporter at ${INGEST_HTTP_URL} for OTLP/HTTP, or ${INGEST_GRPC_HOST} for gRPC, and send your project's ingest key in the ${INGEST_KEY_HEADER} header. If it speaks OTel today, it works; nothing proprietary goes in your code.`,
   },
   {
     question: "What are the retention defaults?",
