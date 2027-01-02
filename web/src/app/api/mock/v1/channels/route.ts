@@ -2,7 +2,7 @@ import type { AlertChannel } from "@/models";
 import { jsonError, jsonOk, readJson } from "@/mocks/http";
 import { getDb } from "@/mocks/store";
 import { iso } from "@/lib/format";
-import { nextId } from "@/mocks/util";
+import { newSigningSecret, nextId } from "@/mocks/util";
 
 /** GET /v1/channels — alert channels (api.md §1a; pages.md B8). */
 export async function GET() {
@@ -23,5 +23,11 @@ export async function POST(req: Request) {
     created_at: iso(Date.now()),
   };
   getDb().channels.push(channel);
-  return jsonOk(channel, 201);
+  // the secret is in this response only; reads never return it
+  return jsonOk(
+    channel.kind === "webhook"
+      ? { ...channel, signing_secret: newSigningSecret() }
+      : channel,
+    201,
+  );
 }

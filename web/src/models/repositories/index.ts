@@ -165,6 +165,9 @@ export const alertsRepo = {
   channels: () => http.get<AlertChannel[]>("/v1/channels"),
   createChannel: (input: Pick<AlertChannel, "kind" | "target">) =>
     http.post<AlertChannel>("/v1/channels", input),
+  /** Webhook channels: new signing secret, returned once; resets verification. */
+  rotateChannelSecret: (id: string) =>
+    http.post<AlertChannel>(`/v1/channels/${id}/rotate`),
   verifyChannel: (id: string) =>
     http.post<AlertChannel>(`/v1/channels/${id}/verify`),
   /** Email channels: submit the mailed 6-digit code; 204 marks it verified. */
