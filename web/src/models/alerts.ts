@@ -25,6 +25,11 @@ export interface AlertChannel {
   signing_secret?: string;
 }
 
+/** POST /v1/channels body; the API trims the name and target. */
+export type ChannelInput = Pick<AlertChannel, "kind" | "target"> & {
+  name?: string;
+};
+
 export interface AlertThresholds {
   warn: number | null;
   crit: number;

@@ -237,6 +237,29 @@ describe("Integrations: webhook signing secret", () => {
     expect(screen.queryByTestId("signing-secret")).toBeNull();
   });
 
+  it("shows a new webhook's secret after adding it", async () => {
+    withChannels(async () => ({}));
+    const createChannel = vi.fn().mockResolvedValue({
+      ...hook,
+      id: "ch_added",
+      health: "unverified",
+      signing_secret: "00112233445566778899aabbccddeeff0011223344556677",
+    });
+    h.alerts.current = { ...h.alerts.current, createChannel };
+    render(<IntegrationsSection />);
+    fireEvent.change(screen.getByTestId("channel-target"), {
+      target: { value: "https://hooks.example.com/new" },
+    });
+    fireEvent.click(screen.getByTestId("add-channel"));
+    expect(await screen.findByTestId("signing-secret")).toHaveTextContent(
+      "00112233445566778899aabbccddeeff0011223344556677",
+    );
+    expect(createChannel).toHaveBeenCalledWith({
+      kind: "webhook",
+      target: "https://hooks.example.com/new",
+    });
+  });
+
   it("disables rotation for roles below admin", () => {
     withChannels(async () => ({}));
     h.denied.current = (action) =>

@@ -3,7 +3,12 @@
 import { useCallback, useState } from "react";
 import { alertsRepo } from "@/models/repositories";
 import { ApiError } from "@/models";
-import type { AlertChannel, AlertRule, RuleTestResult } from "@/models";
+import type {
+  AlertChannel,
+  AlertRule,
+  ChannelInput,
+  RuleTestResult,
+} from "@/models";
 import { useRequest } from "./use-request";
 
 /**
@@ -60,7 +65,7 @@ export function useAlertsController() {
   /** Resolves with the created channel; a webhook's carries its
    *  signing_secret, which no later read returns. */
   const createChannel = useCallback(
-    async (input: Pick<AlertChannel, "kind" | "target">) => {
+    async (input: ChannelInput) => {
       const created = await alertsRepo.createChannel(input);
       await channels.reload();
       return created;

@@ -53,3 +53,32 @@ it("returns a webhook's secret on create and never on list", async () => {
     false,
   );
 });
+
+const create = (body: unknown) =>
+  createChannel(
+    new Request("http://mock", { method: "POST", body: JSON.stringify(body) }),
+  );
+
+it("refuses targets the API refuses, with invalid_target", async () => {
+  for (const body of [
+    { kind: "webhook", target: "http://x.test/h" },
+    { kind: "webhook", target: "x.test/h" },
+    { kind: "email", target: "ops.example.com" },
+  ]) {
+    const res = await create(body);
+    expect(res.status).toBe(422);
+    expect((await res.json()).error.code).toBe("invalid_target");
+  }
+  expect((await create({ kind: "sms", target: "1" })).status).toBe(422);
+});
+
+it("keeps a trimmed name and target on create", async () => {
+  const res = await create({
+    kind: "email",
+    name: " On-call ",
+    target: " ops@example.com ",
+  });
+  const body = await res.json();
+  expect(body).toMatchObject({ name: "On-call", target: "ops@example.com" });
+  expect(body.signing_secret).toBeUndefined();
+});
