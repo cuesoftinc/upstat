@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { otlpExportLines, otlpNodeCommand } from "@/lib/otlp-snippets";
 import {
   useFirstDataPoll,
   useOnboardingController,
@@ -112,11 +113,11 @@ export default function OnboardingPage() {
             tabs={[
               {
                 label: "Go",
-                code: `export UPSTAT_INGEST_KEY=${onboarding?.ingest_key}\nexport OTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.upstat.cuesoft.io:4318`,
+                code: otlpExportLines(onboarding?.ingest_key),
               },
               {
                 label: "Node",
-                code: `UPSTAT_INGEST_KEY=${onboarding?.ingest_key} \\\nOTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.upstat.cuesoft.io:4318 node app.js`,
+                code: otlpNodeCommand(onboarding?.ingest_key),
               },
               {
                 label: "k8s",

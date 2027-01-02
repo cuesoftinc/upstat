@@ -3,15 +3,14 @@
 import { clsx } from "clsx";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { useState } from "react";
+import { otlpOneLine } from "@/lib/otlp-snippets";
 
 export type EmptyStatePillar = "metrics" | "logs" | "traces" | "rum" | "uptime";
 
 const SNIPPETS: Record<EmptyStatePillar, string> = {
-  metrics:
-    "export OTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.upstat.cuesoft.io:4318",
-  logs: "export OTEL_LOGS_EXPORTER=otlp OTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.upstat.cuesoft.io:4318",
-  traces:
-    "export OTEL_TRACES_EXPORTER=otlp OTEL_EXPORTER_OTLP_ENDPOINT=https://ingest.upstat.cuesoft.io:4318",
+  metrics: otlpOneLine(),
+  logs: otlpOneLine(["OTEL_LOGS_EXPORTER=otlp"]),
+  traces: otlpOneLine(["OTEL_TRACES_EXPORTER=otlp"]),
   rum: '<script defer src="https://upstat.cuesoft.io/upstat.js" data-property="pk_live_…"></script>',
   uptime: "Create your first check — Monitors → New monitor",
 };
