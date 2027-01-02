@@ -207,3 +207,78 @@ describe("SlosPage load failure", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("SlosPage inline edit (#384)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    perms.denied.mockReturnValue(null);
+  });
+
+  function withEditableSlo(update: ReturnType<typeof vi.fn>) {
+    withSlo({ data: [], loading: false });
+    ctrl.current = { ...ctrl.current, update };
+  }
+
+  it("saves a new target in place and closes the form", async () => {
+    const update = vi.fn().mockResolvedValue(undefined);
+    withEditableSlo(update);
+    render(<SlosPage />);
+
+    fireEvent.click(screen.getByTestId("edit-slo"));
+    const target = screen.getByTestId("edit-slo-target");
+    expect(target).toHaveValue("99.9");
+    fireEvent.change(target, { target: { value: "99.5%" } });
+    fireEvent.click(screen.getByTestId("save-slo"));
+
+    expect(update).toHaveBeenCalledWith("slo_1", {
+      sli_source: "check",
+      target: 99.5,
+      window: "30d",
+    });
+    expect(await screen.findByTestId("edit-slo")).toBeInTheDocument();
+    expect(screen.queryByTestId("save-slo")).not.toBeInTheDocument();
+  });
+
+  it("rejects a target of 100 without calling the API", () => {
+    const update = vi.fn();
+    withEditableSlo(update);
+    render(<SlosPage />);
+
+    fireEvent.click(screen.getByTestId("edit-slo"));
+    fireEvent.change(screen.getByTestId("edit-slo-target"), {
+      target: { value: "100" },
+    });
+    fireEvent.click(screen.getByTestId("save-slo"));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Target must be a percentage below 100",
+    );
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("keeps the form open with the API's message when saving fails", async () => {
+    const update = vi
+      .fn()
+      .mockRejectedValue(new Error("window is a rolling number of days"));
+    withEditableSlo(update);
+    render(<SlosPage />);
+
+    fireEvent.click(screen.getByTestId("edit-slo"));
+    fireEvent.click(screen.getByTestId("save-slo"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "window is a rolling number of days",
+    );
+    expect(screen.getByTestId("save-slo")).toBeEnabled();
+  });
+
+  it("disables Edit when the role cannot edit SLOs", () => {
+    perms.denied.mockImplementation((action) =>
+      action === "slo.edit" ? "Requires the admin role or higher." : null,
+    );
+    withEditableSlo(vi.fn());
+    render(<SlosPage />);
+    const edit = screen.getByTestId("edit-slo");
+    expect(edit).toBeDisabled();
+    fireEvent.click(edit);
+    expect(screen.queryByTestId("save-slo")).not.toBeInTheDocument();
+  });
+});

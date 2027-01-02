@@ -20,6 +20,7 @@ describe("can", () => {
   it("member can create and edit but not delete channels or manage keys", () => {
     expect(can("member", "channel.delete")).toBe(false);
     expect(can("member", "slo.create")).toBe(false);
+    expect(can("member", "slo.edit")).toBe(false);
     expect(can("member", "key.rotate")).toBe(false);
     expect(can("member", "member.invite")).toBe(false);
   });
@@ -27,6 +28,7 @@ describe("can", () => {
   it("admin gains channel, rule, slo, key and status-page actions but not member management", () => {
     expect(can("admin", "channel.delete")).toBe(true);
     expect(can("admin", "slo.create")).toBe(true);
+    expect(can("admin", "slo.edit")).toBe(true);
     expect(can("admin", "key.rotate")).toBe(true);
     expect(can("admin", "statusPage.save")).toBe(true);
     expect(can("admin", "member.invite")).toBe(false);

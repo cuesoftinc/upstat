@@ -455,6 +455,13 @@ func (a *API) Register(mux *http.ServeMux) {
 			a.respond(w, r, 201, out, err)
 		}
 	})
+	write("PATCH", "/v1/slos/{id}", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
+		in, ok := body[service.SLOPatch](w, r)
+		if ok {
+			out, err := s.UpdateSLO(r.Context(), c, id(r), *in)
+			a.respond(w, r, 200, out, err)
+		}
+	})
 	write("DELETE", "/v1/slos/{id}", func(w http.ResponseWriter, r *http.Request, c *service.Caller) {
 		a.done(w, r, s.DeleteSLO(r.Context(), c, id(r)))
 	})
